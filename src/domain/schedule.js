@@ -18,6 +18,7 @@ export class ScheduleRule {
    */
   normalize(input, now) {
     const s = /** @type {Record<string, unknown>} */ (input);
+    if (s.cron !== undefined && s.at !== undefined) throw new SchedulerError('INVALID_SCHEDULE', 'schedule takes either cron or at, not both');
     if (typeof s.cron === 'string') {
       const timezone = typeof s.timezone === 'string' && s.timezone ? s.timezone : this.defaultTimezone;
       if (!CronExpression.isTimezone(timezone)) throw new SchedulerError('INVALID_SCHEDULE', `unknown timezone "${timezone}"`);
@@ -34,6 +35,9 @@ export class ScheduleRule {
     if (typeof s.at === 'string') {
       const t = Date.parse(s.at);
       if (Number.isNaN(t) || !/^\d{4}-\d{2}-\d{2}T/.test(s.at)) throw new SchedulerError('INVALID_SCHEDULE', 'at must be an ISO 8601 date-time');
+      // Without an offset `Date.parse` reads the server's local time; the instant would depend on
+      // where the service runs.
+      if (!/(Z|[+-]\d{2}:?\d{2})$/.test(s.at)) throw new SchedulerError('INVALID_SCHEDULE', 'at must carry a UTC designator or offset (…Z or …+03:00)');
       if (t <= now) throw new SchedulerError('INVALID_SCHEDULE', 'at must be in the future');
       return { at: new Date(t).toISOString() };
     }

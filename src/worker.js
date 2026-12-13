@@ -36,8 +36,11 @@ export class Worker {
    * @param {{ concurrency: number, pollMs: number, retentionDays: number, maxBackoffSec: number, leaseMs: number, heartbeatMs: number, drainMs: number }} deps.options
    * @param {EventPublisher} [deps.publisher]
    * @param {() => number} [deps.now]
+   * @param {() => number} [deps.random] Jitter source, `Math.random` by default.
    */
-  constructor({ service, jobs, runs, presence, caller, log, options, publisher = new EventPublisher({ source: 'atc-scheduler', target: null }), now = Date.now }) {
+  constructor({ service, jobs, runs, presence, caller, log, options, publisher = new EventPublisher({ source: 'atc-scheduler', target: null }), now = Date.now, random = Math.random }) {
+    /** Draw in [0, 1) for retry jitter; injected so tests stay deterministic. */
+    this.random = random;
     this.service = service;
     this.jobs = jobs;
     this.runs = runs;
@@ -134,14 +137,20 @@ export class Worker {
     this.#reclaimStale();
     this.#maintenance(now);
     if (!this.claiming) return 0;
-    for (const run of this.service.fireDue(now)) {
+    const fired = this.service.fireDue(now, (job, err) => this.log.error({ err, job: job.name }, 'firing failed; the job stays due and is retried next pass'));
+    for (const run of fired) {
       if (run.status === 'skipped') { this.counters.skipped++; this.log.warn({ job: run.job_name, run: run.id }, 'firing skipped, previous run still active'); }
     }
     const free = this.options.concurrency - this.inFlight.size;
     if (free <= 0) return 0;
     const claimed = this.runs.claim(now, free, this.options.leaseMs);
     for (const run of claimed) {
-      const p = this.#execute(run).finally(() => this.inFlight.delete(p));
+      // A failure after the call (a busy database while recording the outcome) is logged here and
+      // never escapes: an unhandled rejection would take the whole process down through Lifecycle.
+      // The run keeps its lease and is reclaimed as "lease expired" once it runs out.
+      const p = this.#execute(run)
+        .catch((err) => this.log.error({ err, job: run.job_name, run: run.id }, 'run outcome could not be recorded; the lease will expire and the run be reclaimed'))
+        .finally(() => this.inFlight.delete(p));
       this.inFlight.add(p);
     }
     return claimed.length;
@@ -167,8 +176,12 @@ export class Worker {
     const startedAt = this.now();
     const ownerToken = /** @type {string} */ (run.owner_token);
     const heartbeat = setInterval(() => {
-      const ok = this.runs.heartbeat(run.id, ownerToken, this.now(), this.options.leaseMs);
-      if (!ok) this.log.warn({ job: run.job_name, run: run.id }, 'heartbeat found the lease already reassigned; ownership lost mid-call');
+      try {
+        const ok = this.runs.heartbeat(run.id, ownerToken, this.now(), this.options.leaseMs);
+        if (!ok) this.log.warn({ job: run.job_name, run: run.id }, 'heartbeat found the lease already reassigned; ownership lost mid-call');
+      } catch (err) {
+        this.log.warn({ err, job: run.job_name, run: run.id }, 'heartbeat failed; retried at the next beat');
+      }
     }, this.options.heartbeatMs).unref();
     try {
       const job = this.jobs.get(run.job_name);
@@ -213,7 +226,7 @@ export class Worker {
     const attempts = [...JSON.parse(run.attempts), { n: run.attempt, startedAt: new Date(o.startedAt).toISOString(), durationMs, httpStatus: o.httpStatus, error: o.error }];
     const retry = o.error !== null && o.retryable && run.attempt < run.max_attempts && job !== undefined;
     const status = o.error === null ? 'succeeded' : retry ? 'retrying' : 'failed';
-    const nextAttemptAt = retry ? now + JobService.backoffMs(JSON.parse(/** @type {import('./types.js').JobRow} */ (job).retry), run.attempt, this.options.maxBackoffSec) : null;
+    const nextAttemptAt = retry ? now + JobService.backoffMs(JSON.parse(/** @type {import('./types.js').JobRow} */ (job).retry), run.attempt, this.options.maxBackoffSec, this.random()) : null;
     return { status, finishedAt: status === 'retrying' ? null : now, durationMs, httpStatus: o.httpStatus, response: o.response, error: o.error, attempts, nextAttemptAt };
   }
 

@@ -171,10 +171,23 @@ export class JobService {
    * Fire every job whose next run has passed. Missed firings while the process was down collapse
    * into one, because the pointer only ever holds the next instant.
    * @param {number} now
+   * @param {(job: JobRow, err: unknown) => void} [onError] Called per job whose firing threw; the
+   *   default rethrows (callers without a logger). The worker logs and goes on.
    */
-  fireDue(now) {
+  fireDue(now, onError = (/** @type {JobRow} */ _job, /** @type {unknown} */ err) => { throw err; }) {
     const due = this.jobs.due(now, JobService.DUE_BATCH);
-    return due.map((job) => this.fire(job, now)).filter((run) => run !== null);
+    /** @type {RunRow[]} */
+    const fired = [];
+    for (const job of due) {
+      // One job's failure (a busy database, a corrupt row) must not stop every other due job this pass.
+      try {
+        const run = this.fire(job, now);
+        if (run !== null) fired.push(run);
+      } catch (err) {
+        onError(job, err);
+      }
+    }
+    return fired;
   }
 
   /** @param {number} id */
@@ -212,14 +225,21 @@ export class JobService {
   }
 
   /**
-   * Delay before the retry that follows attempt number `attempt` (1-based).
+   * Delay before the retry that follows attempt number `attempt` (1-based): `backoffSec × 2^(n-1)`,
+   * capped, plus up to {@link JITTER} of itself when a `random` draw is given so that many runs failing
+   * together do not retry in one burst.
    * @param {RetryPolicy} retry
    * @param {number} attempt
    * @param {number} maxBackoffSec
+   * @param {number} [random] A draw in [0, 1); omitted = no jitter (deterministic).
    */
-  static backoffMs(retry, attempt, maxBackoffSec) {
-    return Math.min(retry.backoffSec * 2 ** (attempt - 1), maxBackoffSec) * 1000;
+  static backoffMs(retry, attempt, maxBackoffSec, random) {
+    const base = Math.min(retry.backoffSec * 2 ** (attempt - 1), maxBackoffSec) * 1000;
+    return random === undefined ? base : Math.round(base * (1 + JobService.JITTER * random));
   }
+
+  /** Fraction of a backoff added at most as jitter. */
+  static JITTER = 0.2;
 
   /**
    * @param {JobInput['target']} t

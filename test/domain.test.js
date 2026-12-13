@@ -118,3 +118,16 @@ test('Signer and NetGuard', async () => {
   assert.ok(NetGuard.isPublicAddress('93.184.216.34'));
   assert.ok(!NetGuard.isPublicAddress('::ffff:10.0.0.1'));
 });
+
+test('Schedule: at needs an explicit offset, cron and at exclude each other; backoff jitter is bounded', () => {
+  const { service, clock } = testService();
+  const ok = { name: 'once', target: { url: 'https://api.example/x' } };
+  const fails = (/** @type {any} */ body, /** @type {RegExp} */ re) => assert.throws(() => service.create(body, 'console', clock.now()), (/** @type {any} */ e) => e.code === 'INVALID_SCHEDULE' && re.test(e.message));
+  fails({ ...ok, schedule: { at: '2999-01-01T10:00:00' } }, /offset/);
+  fails({ ...ok, schedule: { at: '2999-01-01T10:00:00Z', cron: '* * * * *' } }, /not both/);
+  const job = service.create({ ...ok, schedule: { at: '2999-01-01T10:00:00+03:00' } }, 'console', clock.now());
+  assert.equal(JSON.parse(job.schedule).at, '2999-01-01T07:00:00.000Z');
+  assert.equal(JobService.backoffMs({ max: 3, backoffSec: 30 }, 2, 3600), 60_000, 'no draw, no jitter');
+  assert.equal(JobService.backoffMs({ max: 3, backoffSec: 30 }, 2, 3600, 0), 60_000);
+  assert.equal(JobService.backoffMs({ max: 3, backoffSec: 30 }, 2, 3600, 0.999), Math.round(60_000 * (1 + 0.2 * 0.999)));
+});

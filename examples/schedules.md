@@ -54,7 +54,7 @@ scurl "$SCHED/v1/schedule/preview?cron=0%209%20*%20*%20mon-fri&timezone=Europe/I
 
 ## One-shot
 
-`{ "at": "2026-10-01T06:00:00Z" }`: fires once. Any ISO 8601 date-time with an offset is accepted and stored as UTC. After firing, `nextRunAt` is `null`; patch `schedule.at` to arm it again.
+`{ "at": "2026-10-01T06:00:00Z" }`: fires once. Any ISO 8601 date-time **with** a UTC designator or offset (`Z`, `+03:00`) is accepted and stored as UTC; a time without one is refused (`INVALID_SCHEDULE`), as it would mean the server's local time. `cron` and `at` exclude each other. After firing, `nextRunAt` is `null`; patch `schedule.at` to arm it again.
 
 ## When the process was down
 

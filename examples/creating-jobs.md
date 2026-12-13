@@ -80,7 +80,7 @@ Deleting a job deletes its run history. Pause instead (`enabled: false`) to keep
 | Status | Code | When |
 |---|---|---|
 | 400 | `VALIDATION_FAILED` | Bad name, unknown field, wrong type. `details` lists each problem. |
-| 400 | `INVALID_SCHEDULE` | Cron syntax, unknown timezone, `at` in the past or not ISO 8601, a cron that never fires. |
+| 400 | `INVALID_SCHEDULE` | Cron syntax, unknown timezone, `at` in the past, not ISO 8601 or without an offset, `cron` and `at` together, a cron that never fires. |
 | 400 | `INVALID_TARGET` | Scheme, host allowlist, credentials in the URL, method, headers, body on GET/DELETE, timeout, retry bounds. |
 | 400 | `UNKNOWN_TARGET_KEY` | `targetKey` not in `TARGET_KEYS`. |
 | 409 | `JOB_EXISTS` | Name taken. |

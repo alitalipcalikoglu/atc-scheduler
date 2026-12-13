@@ -173,3 +173,40 @@ test('Worker: maintenance purges finished runs past retention', async () => {
   await worker.tick();
   assert.deepEqual(runs.list({}, { limit: 10 }).map((r) => r.status), ['skipped', 'pending'], 'old skipped purged; queued and recent kept');
 });
+
+test('Worker: a database error after the call is logged, not an unhandled rejection; one job failing to fire does not stop the others', async (t) => {
+  const target = await targetServer(() => ({ status: 200 }));
+  t.after(target.close);
+  const { service, worker, runs, jobs, clock } = testService();
+  /** @type {any[]} */ const errors = [];
+  worker.log = /** @type {any} */ ({ ...worker.log, error: (/** @type {any} */ o, /** @type {string} */ msg) => { errors.push({ o, msg }); } });
+  /** @type {any[]} */ const unhandled = [];
+  const onUnhandled = (/** @type {unknown} */ r) => unhandled.push(r);
+  process.on('unhandledRejection', onUnhandled);
+  t.after(() => process.off('unhandledRejection', onUnhandled));
+
+  service.create({ name: 'sync', schedule: { cron: '* * * * *' }, target: { url: `${target.url}/sync` } }, 'console', clock.now());
+  service.trigger('sync', clock.now());
+  const finish = runs.finish.bind(runs);
+  runs.finish = () => { throw new Error('SQLITE_BUSY: database is locked'); };
+  await worker.tick();
+  await new Promise((r) => setImmediate(r));
+  runs.finish = finish;
+  assert.deepEqual(unhandled, []);
+  assert.match(errors.at(-1)?.msg, /could not be recorded/);
+  assert.equal(runs.list({}, { limit: 5 })[0].status, 'running', 'the lease stays; the stale sweep reclaims it later');
+
+  // firing: the first due job throws, the second still fires
+  service.create({ name: 'first', schedule: { cron: '* * * * *' }, target: { url: `${target.url}/1` } }, 'console', clock.now());
+  service.create({ name: 'second', schedule: { cron: '* * * * *' }, target: { url: `${target.url}/2` } }, 'console', clock.now());
+  clock.advance(60_000);
+  const fire = service.fire.bind(service);
+  service.fire = (/** @type {any} */ job, /** @type {number} */ now) => { if (job.name === 'first') throw new Error('SQLITE_BUSY'); return fire(job, now); };
+  const seen = /** @type {string[]} */ ([]);
+  const fired = service.fireDue(clock.now(), (job) => seen.push(job.name));
+  service.fire = fire;
+  assert.deepEqual([seen, fired.map((r) => r.job_name).filter((n) => n !== 'sync')], [['first'], ['second']]);
+  assert.ok(jobs.get('first')?.next_run_at !== null && Number(jobs.get('first')?.next_run_at) <= clock.now(), 'the failed job stays due');
+  assert.throws(() => { service.fire = () => { throw new Error('x'); }; service.fireDue(clock.now()); }, /x/, 'without a handler the error propagates');
+  service.fire = fire;
+});
