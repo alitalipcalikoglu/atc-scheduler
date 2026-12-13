@@ -38,7 +38,7 @@ npm run typecheck
 
 - **A job** has a `name`, a `schedule` (`{ cron, timezone }` or `{ at }`), a `target` (`url`, `method`, custom `X-*` headers, JSON `body`), an optional `targetKey` (bearer token by name from `TARGET_KEYS`), `timeoutMs`, a `retry` policy, tags and an `enabled` bit. The job stores its next firing; pausing clears it, resuming recomputes it from now.
 - **A run** is one firing, through all its attempts: `pending` → `running` → `succeeded` / `failed`, or `retrying` between attempts. Overlap is refused: a firing while the previous run is active is recorded as `skipped`. Manual triggers create runs the same way.
-- **Every call** carries `X-Scheduler-Job`, `X-Scheduler-Run`, `X-Scheduler-Attempt`, `X-Scheduler-Timestamp` and `X-Scheduler-Signature` (`t=<unix>,v1=HMAC-SHA256(SIGNING_SECRET, "<t>.<body>")`). Only `2xx` is success; redirects are not followed.
+- **Every call** carries `X-Scheduler-Job`, `X-Scheduler-Run`, `X-Scheduler-Attempt`, `X-Scheduler-Timestamp` and `X-Scheduler-Signature` (`t=<unix>,v2=HMAC-SHA256(SIGNING_SECRET, "<t>.<METHOD>\n<path?query>\n<body>")`, so a captured signature is bound to one route). Only `2xx` is success; redirects are not followed.
 - **Retries**: `5xx`, `408`, `425`, `429`, timeouts, connection and DNS errors retry with `backoffSec × 2^(n-1)` (capped) plus up to 20 % jitter so a burst of failures does not retry in one burst; other `4xx`, `3xx` and blocked targets fail at once. Attempts interrupted by a restart are retried; a run whose outcome could not be recorded (database busy) keeps its lease and is reclaimed as `lease expired`. One job's firing error never stops the other due jobs of that pass.
 - **Outbound safety**: `https://` only unless `TARGET_ALLOW_HTTP`; hosts allowlisted with `TARGET_ALLOWED_HOSTS`; private and loopback addresses blocked unless `TARGET_ALLOW_PRIVATE` (which requires the allowlist); the resolved address is pinned for the connection.
 - **Missed firings** while the process was down collapse into one catch-up run at start; the run's `scheduledFor` shows the slot.
@@ -71,7 +71,7 @@ Errors are JSON: `{ "error": { "code", "message", "details?" } }`.
 | GET | `/v1/stats` | read | Job counts, runs by status (all time and 24 h), top failures, worker state. |
 | GET | `/metrics` | read | Prometheus text. |
 
-Error codes: `JOB_NOT_FOUND`, `JOB_EXISTS`, `RUN_NOT_FOUND`, `RUN_ACTIVE`, `RUN_NOT_CANCELLABLE`, `INVALID_SCHEDULE`, `INVALID_TARGET`, `UNKNOWN_TARGET_KEY`, `BODY_TOO_LARGE`, `VALIDATION_FAILED`, `INVALID_JSON`, `UNAUTHORIZED`, `FORBIDDEN`, `RATE_LIMITED`.
+Error codes: `VALIDATION_FAILED`, `INVALID_SCHEDULE`, `INVALID_TARGET`, `UNKNOWN_TARGET_KEY` (400); `UNAUTHORIZED` (401); `FORBIDDEN` (403); `JOB_NOT_FOUND`, `RUN_NOT_FOUND`, `NOT_FOUND` (404); `JOB_EXISTS`, `RUN_ACTIVE`, `RUN_NOT_CANCELLABLE`, `IDEMPOTENCY_MISMATCH`, `IDEMPOTENCY_IN_PROGRESS` (409); `BODY_TOO_LARGE` (413); `RATE_LIMITED` (429). Full contract: [openapi.yaml](openapi.yaml).
 
 ### A job in one request
 
@@ -96,10 +96,14 @@ Scenario walkthroughs for every feature live in [examples/](examples/README.md),
 
 All settings come from environment variables and are validated at startup. See [.env.example](.env.example). Required: `SCHEDULER_API_KEYS`, `SIGNING_SECRET`.
 
+## Breaking changes
+
+- **1.34: signatures bind method and path.** `X-Scheduler-Signature` tags are now `v2 = HMAC-SHA256(SIGNING_SECRET, "<t>.<METHOD>\n<path?query>\n<body>")` instead of `v1` over the body alone, so a signature captured on one route cannot be replayed against another route of the same receiver within the 300 s window. Receivers that verify must include the method (upper case) and the request path with its query string, see [examples/receiving-calls.md](examples/receiving-calls.md); a receiver still checking `v1` rejects every call until it is updated. `SIGNING_SECRET` itself is unchanged.
+
 ## Security notes
 
 - **At-least-once execution, not exactly-once.** If the target returns `2xx` but this process dies before the run's local `succeeded` state commits, the same run is retried and the target gets the same request again — do not assume the target sees each run only once. `X-Scheduler-Run` is the run row's own id and stays identical across every retry attempt of that run (only `X-Scheduler-Attempt` changes); a target can use it as an idempotency/deduplication key, but nothing in this service verifies a target actually does so. Each separate firing of a job (a new scheduled tick or a manual `POST /v1/jobs/:name/run`) creates a new run with its own new `X-Scheduler-Run` — distinct from a retry of an existing run.
-- API keys compared in constant time; per-key rate limit; read/write roles checked before body validation.
+- API keys compared in constant time; per-key rate limit; roles (`read` | `write` | `readwrite` | `admin`, the platform scheme) checked before body validation, so a key without the role gets `403 FORBIDDEN` first.
 - Bearer tokens for targets live only in `TARGET_KEYS`; jobs reference them by name and the API never returns them. Job headers may not set `Authorization`.
 - SSRF guard on every call: scheme, host allowlist, credentials in URL, private/special address ranges (IPv4 and IPv6 including mapped and NAT64 forms), pinned address, no redirects, bounded response capture (1 KiB).
 - Every call is signed; receivers can verify origin without a shared API key.

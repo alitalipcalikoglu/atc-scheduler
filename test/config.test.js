@@ -20,7 +20,7 @@ test('Config: rejects bad input', () => {
   const bad = (/** @type {Record<string,string>} */ o, /** @type {RegExp} */ re) => assert.throws(() => Config.fromEnv(testEnv(o)), (e) => e instanceof ConfigError && re.test(e.message));
   bad({ SCHEDULER_API_KEYS: '' }, /SCHEDULER_API_KEYS is required/);
   bad({ SCHEDULER_API_KEYS: 'a:short' }, /at least 32/);
-  bad({ SCHEDULER_API_KEYS: `a:${'a'.repeat(40)}:owner` }, /read, write or readwrite/);
+  bad({ SCHEDULER_API_KEYS: `a:${'a'.repeat(40)}:owner` }, /must be one of/);
   bad({ SIGNING_SECRET: 'short' }, /SIGNING_SECRET must be at least 32/);
   bad({ TARGET_KEYS: 'flags' }, /at least 16/);
   bad({ TARGET_KEYS: `flags:${'x'.repeat(20)},flags:${'y'.repeat(20)}` }, /listed twice/);
@@ -56,4 +56,12 @@ test('Config: WEBHOOK_OUT_URL and WEBHOOK_OUT_API_KEY come together', () => {
   assert.equal(Config.fromEnv(testEnv()).webhookOut, null);
   assert.equal(Config.fromEnv(testEnv({ WEBHOOK_OUT_URL: 'http://h:3009/', WEBHOOK_OUT_API_KEY: 'k' })).webhookOut?.url, 'http://h:3009');
   assert.throws(() => Config.fromEnv(testEnv({ WEBHOOK_OUT_URL: 'http://h' })), ConfigError);
+});
+
+test('contract: outbound URLs are https unless ALLOW_INSECURE_URLS=true; PORT 0 only with ALLOW_EPHEMERAL_PORT; admin is a role', () => {
+  const strict = { ...testEnv(), ALLOW_INSECURE_URLS: '', ALLOW_EPHEMERAL_PORT: '', PORT: '3008' };
+  assert.throws(() => Config.fromEnv({ ...strict, WEBHOOK_OUT_URL: 'http://h:3009', WEBHOOK_OUT_API_KEY: 'k' }), /ALLOW_INSECURE_URLS/);
+  assert.equal(Config.fromEnv({ ...strict, WEBHOOK_OUT_URL: 'https://h:3009/', WEBHOOK_OUT_API_KEY: 'k' }).webhookOut?.url, 'https://h:3009');
+  assert.throws(() => Config.fromEnv({ ...strict, PORT: '0' }), /ALLOW_EPHEMERAL_PORT/);
+  assert.deepEqual(Config.fromEnv({ ...strict, SCHEDULER_API_KEYS: `ops:${'z'.repeat(40)}:admin` }).apiKeys.map((k) => k.role), ['admin']);
 });

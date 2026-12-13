@@ -104,11 +104,15 @@ test('JobService: preview and backoff', () => {
 
 test('Signer and NetGuard', async () => {
   const s = new Signer('secret'.repeat(6));
-  const header = s.sign('{"a":1}', 1_758_000_000);
-  assert.match(header, /^t=1758000000,v1=[0-9a-f]{64}$/);
-  assert.ok(s.verify('{"a":1}', header, { now: 1_758_000_100_000 }));
-  assert.ok(!s.verify('{"a":2}', header, { now: 1_758_000_100_000 }), 'body mismatch');
-  assert.ok(!s.verify('{"a":1}', header, { now: 1_758_001_000_000 }), 'too old');
+  const scope = { method: 'POST', path: '/hooks/run?x=1' };
+  const header = s.sign('{"a":1}', 1_758_000_000, scope);
+  assert.match(header, /^t=1758000000,v2=[0-9a-f]{64}$/);
+  assert.ok(s.verify('{"a":1}', header, { now: 1_758_000_100_000, scope }));
+  assert.ok(!s.verify('{"a":2}', header, { now: 1_758_000_100_000, scope }), 'body mismatch');
+  assert.ok(!s.verify('{"a":1}', header, { now: 1_758_000_100_000, scope: { method: 'POST', path: '/hooks/other' } }), 'path mismatch');
+  assert.ok(!s.verify('{"a":1}', header, { now: 1_758_000_100_000, scope: { method: 'PUT', path: scope.path } }), 'method mismatch');
+  assert.ok(!s.verify('{"a":1}', header, { now: 1_758_001_000_000, scope }), 'too old');
+  assert.equal(Signer.pathOf('https://api.example:8443/a/b?c=1#frag'), '/a/b?c=1', 'path and query only');
   const g = new NetGuard({ allowHttp: false, allowedHosts: ['api.example'] });
   assert.equal(g.check('https://sub.api.example/x').hostname, 'sub.api.example');
   assert.throws(() => g.check('http://api.example/x'), /scheme/);

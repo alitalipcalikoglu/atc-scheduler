@@ -17,27 +17,27 @@ X-Scheduler-Job: nightly.report
 X-Scheduler-Run: 8412
 X-Scheduler-Attempt: 1
 X-Scheduler-Timestamp: 2026-09-18T00:00:01.204Z
-X-Scheduler-Signature: t=1758153601,v1=9f2c…
+X-Scheduler-Signature: t=1758153601,v2=9f2c…
 ```
 
 ```json
 {"full":true,"days":1}
 ```
 
-`GET` and `DELETE` calls have no body and `Content-Length: 0`; the signature then covers the empty string.
+`GET` and `DELETE` calls have no body and `Content-Length: 0`; the signed body is then the empty string.
 
 ## Verify the signature
 
-`v1 = HMAC-SHA256(SIGNING_SECRET, "<t>.<raw body>")`. Reject stale timestamps.
+`v2 = HMAC-SHA256(SIGNING_SECRET, "<t>.<METHOD>\n<path?query>\n<raw body>")`: the method in upper case, the request path with its query string (no scheme or host, so a proxy that rewrites hosts does not break it), and the raw body, joined by newlines. Reject stale timestamps. (Before 1.34 the tag was `v1` over `"<t>.<raw body>"` alone; a `v1` verifier rejects every call now, see "Breaking changes" in the README.)
 
 ```js
 import { createHmac, timingSafeEqual } from 'node:crypto';
 
-export function verifyScheduler(secret, rawBody, header, toleranceSec = 300) {
-  const m = /^t=(\d+),v1=([0-9a-f]{64})$/.exec(header ?? '');
+export function verifyScheduler(secret, method, pathWithQuery, rawBody, header, toleranceSec = 300) {
+  const m = /^t=(\d+),v2=([0-9a-f]{64})$/.exec(header ?? '');
   if (!m) return false;
   if (Math.abs(Date.now() / 1000 - Number(m[1])) > toleranceSec) return false;
-  const expected = createHmac('sha256', secret).update(`${m[1]}.${rawBody}`).digest();
+  const expected = createHmac('sha256', secret).update(`${m[1]}.${method.toUpperCase()}\n${pathWithQuery}\n${rawBody}`).digest();
   const given = Buffer.from(m[2], 'hex');
   return expected.length === given.length && timingSafeEqual(expected, given);
 }
@@ -50,7 +50,7 @@ Fastify receiver:
 ```js
 app.addContentTypeParser('application/json', { parseAs: 'string' }, (req, body, done) => { req.rawBody = body; done(null, body ? JSON.parse(body) : undefined); });
 app.post('/reports/daily', async (req, reply) => {
-  if (!verifyScheduler(process.env.SCHEDULER_SIGNING_SECRET, req.rawBody ?? '', req.headers['x-scheduler-signature'])) return reply.code(401).send();
+  if (!verifyScheduler(process.env.SCHEDULER_SIGNING_SECRET, req.method, req.url, req.rawBody ?? '', req.headers['x-scheduler-signature'])) return reply.code(401).send();
   …
 });
 ```

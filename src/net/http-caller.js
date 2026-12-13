@@ -58,7 +58,7 @@ export class HttpCaller {
       'x-scheduler-run': String(run),
       'x-scheduler-attempt': String(attempt),
       'x-scheduler-timestamp': new Date(now).toISOString(),
-      [Signer.HEADER]: this.signer.sign(body, Math.floor(now / 1000)),
+      [Signer.HEADER]: this.signer.sign(body, Math.floor(now / 1000), { method: target.method, path: Signer.pathOf(vetted.url) }),
       ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
       ...(hasBody ? { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(body)) } : { 'content-length': '0' }),
     };

@@ -53,11 +53,11 @@ Schema (`Database.MIGRATIONS[0]`):
 
 Migration mechanism: `Database.MIGRATIONS` is an ordered array of SQL strings; `#migrate()` reads
 `PRAGMA user_version`, and for every migration index at or above it, runs the SQL inside
-`BEGIN`/`COMMIT` and bumps `user_version`, rolling back on any failure. Today there is exactly one
-migration (the full initial schema). A fresh install starts at `user_version = 0` and applies it,
-landing on `user_version = 1`. An upgrade (this service redeployed with a newer version that adds
-migration entries) would apply only the new entries above the stored `user_version`; that path is
-unexercised today since no second migration exists yet.
+`BEGIN`/`COMMIT` and bumps `user_version`, rolling back on any failure. There are 3 migrations: the
+full initial schema, the Stage 6 lease ownership columns (`owner_token`, `lease_until`) and the
+`worker_heartbeat` table, and the public run ids (`public_id`). A fresh install starts at
+`user_version = 0` and applies all three; an upgrade applies only the entries above the stored
+`user_version`, after snapshotting a database with data.
 
 ## Health endpoint
 
@@ -70,7 +70,7 @@ be slow: it does nothing but return a constant.
 `GET /ready`: checks `this.db.ping()` (`SELECT 1`) against the SQLite connection, cached for
 `SchedulerApi.READY_CACHE_MS` = 10 seconds (`#readiness()`). On success returns
 `{ status: "ok", worker: "running"|"stopped" }`; on failure (the cached probe throws) returns `503
-{ status: "unavailable", error }` and logs a warning. The worker-state field is informational only
+{ status: "unavailable", error: "a dependency is not ready" }` and logs the cause (never returned: the route needs no credentials). The worker-state field is informational only
 — it does not affect the status code, so `/ready` can answer `200` even while the worker is
 stopped (e.g. before `worker.start()` has been called, as the test suite exercises). The check
 itself never mutates state, never touches `jobs`/`runs`, and never discards in-flight work — it is

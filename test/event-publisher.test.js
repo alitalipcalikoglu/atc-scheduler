@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { EnvReader } from '@atc-web/atc-service-core/config';
 import { EventPublisher } from '../src/events/event-publisher.js';
 
 const target = { url: 'http://hook', apiKey: 'k', timeoutMs: 1000 };
@@ -40,9 +41,11 @@ test('events: gives up after the retries, drops the oldest when full, disabled d
 
 test('events: parseEnv needs url and key together', () => {
   class E extends Error {}
-  const r = (/** @type {Record<string,string>} */ env) => ({ optional: (/** @type {string} */ n) => env[n] ?? '', integer: (/** @type {string} */ _n, /** @type {number} */ d) => d });
+  const r = (/** @type {Record<string,string>} */ env) => new EnvReader(env);
   assert.equal(EventPublisher.parseEnv(r({}), E), null);
-  assert.deepEqual(EventPublisher.parseEnv(r({ WEBHOOK_OUT_URL: 'http://h/', WEBHOOK_OUT_API_KEY: 'k' }), E), { url: 'http://h', apiKey: 'k', timeoutMs: 5000 });
-  assert.throws(() => EventPublisher.parseEnv(r({ WEBHOOK_OUT_URL: 'http://h' }), E), E);
-  assert.throws(() => EventPublisher.parseEnv(r({ WEBHOOK_OUT_URL: 'ftp://h', WEBHOOK_OUT_API_KEY: 'k' }), E), E);
+  assert.deepEqual(EventPublisher.parseEnv(r({ WEBHOOK_OUT_URL: 'https://h/', WEBHOOK_OUT_API_KEY: 'k' }), E), { url: 'https://h', apiKey: 'k', timeoutMs: 5000 });
+  assert.throws(() => EventPublisher.parseEnv(r({ WEBHOOK_OUT_URL: 'https://h' }), E), E);
+  assert.throws(() => EventPublisher.parseEnv(r({ WEBHOOK_OUT_URL: 'http://h', WEBHOOK_OUT_API_KEY: 'k' }), E), /ALLOW_INSECURE_URLS/, 'plain http needs the local-install exception');
+  assert.equal(EventPublisher.parseEnv(r({ WEBHOOK_OUT_URL: 'http://h/', WEBHOOK_OUT_API_KEY: 'k', ALLOW_INSECURE_URLS: 'true' }), E)?.url, 'http://h');
+  assert.throws(() => EventPublisher.parseEnv(r({ WEBHOOK_OUT_URL: 'ftp://h', WEBHOOK_OUT_API_KEY: 'k' }), E));
 });

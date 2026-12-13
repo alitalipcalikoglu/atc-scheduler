@@ -25,6 +25,8 @@ export const FLAGS_TOKEN = 'f'.repeat(40);
 export function testEnv(overrides = {}) {
   return {
     PORT: '0',
+    ALLOW_EPHEMERAL_PORT: 'true',
+    ALLOW_INSECURE_URLS: 'true',
     SCHEDULER_API_KEYS: `console:${RW_KEY},dashboard:${READ_KEY}:read,deployer:${WRITE_KEY}:write`,
     SIGNING_SECRET: SIGNING,
     TARGET_KEYS: `flags:${FLAGS_TOKEN}`,

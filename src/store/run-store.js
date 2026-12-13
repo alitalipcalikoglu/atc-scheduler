@@ -34,7 +34,8 @@ export class RunStore {
       idOf: db.prepare('SELECT id FROM runs WHERE public_id = ?'),
       get: db.prepare(`SELECT ${C} FROM runs WHERE id = ?`),
       active: db.prepare(`SELECT id FROM runs WHERE job_name = ? AND status IN ('pending', 'running', 'retrying') LIMIT 1`),
-      due: db.prepare(`SELECT ${C} FROM runs WHERE status IN ('pending', 'retrying') AND next_attempt_at <= ? ORDER BY next_attempt_at, id LIMIT ?`),
+      // Round-robin across jobs: the earliest due run of every job first, then every job's second, so one job's retry flood cannot starve the others.
+      due: db.prepare(`SELECT ${C} FROM (SELECT ${C}, ROW_NUMBER() OVER (PARTITION BY job_name ORDER BY next_attempt_at, id) AS turn FROM runs WHERE status IN ('pending', 'retrying') AND next_attempt_at <= ?) ORDER BY turn, next_attempt_at, id LIMIT ?`),
       start: db.prepare(`UPDATE runs SET status = 'running', attempt = attempt + 1, started_at = ?, next_attempt_at = NULL, owner_token = ?, lease_until = ? WHERE id = ? AND status IN ('pending', 'retrying')`),
       finish: db.prepare(`UPDATE runs SET status = ?, finished_at = ?, duration_ms = ?, http_status = ?, response = ?, error = ?, attempts = ?, next_attempt_at = ?, owner_token = NULL, lease_until = NULL WHERE id = ? AND owner_token = ? AND status = 'running'`),
       heartbeat: db.prepare(`UPDATE runs SET lease_until = ? WHERE id = ? AND owner_token = ? AND status = 'running'`),
@@ -79,7 +80,8 @@ export class RunStore {
 
   /**
    * Move due runs to `running`, each with a fresh lease, and return them. One transaction, so two
-   * loops (in this process or another sharing the file) never claim the same row.
+   * loops (in this process or another sharing the file) never claim the same row. Due runs are
+   * handed out round-robin by job (see the `due` statement), not purely by due time.
    * @param {number} now
    * @param {number} limit
    * @param {number} leaseMs

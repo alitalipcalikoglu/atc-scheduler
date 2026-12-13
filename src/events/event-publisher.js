@@ -43,15 +43,14 @@ export class EventPublisher {
 
   /**
    * `WEBHOOK_OUT_URL` and `WEBHOOK_OUT_API_KEY`, both or neither (a key with `publish` or `write` on atc-webhook-out).
-   * @param {{ optional: (n: string) => string, integer: (n: string, d: number, o?: object) => number }} r
+   * @param {import('@atc-web/atc-service-core/config').EnvReader} r
    * @param {new (m: string) => Error} ConfigError
    */
   static parseEnv(r, ConfigError) {
-    const url = r.optional('WEBHOOK_OUT_URL').replace(/\/+$/, '');
+    const url = r.url('WEBHOOK_OUT_URL'); // https only, http with ALLOW_INSECURE_URLS=true
     const apiKey = r.optional('WEBHOOK_OUT_API_KEY');
     if (!url && !apiKey) return null;
     if (!url || !apiKey) throw new ConfigError('WEBHOOK_OUT_URL and WEBHOOK_OUT_API_KEY must be set together');
-    if (!/^https?:\/\/[^\s]+$/.test(url)) throw new ConfigError('WEBHOOK_OUT_URL must be an absolute http(s) URL');
     return { url, apiKey, timeoutMs: r.integer('WEBHOOK_OUT_TIMEOUT_MS', 5_000, { min: 500 }) };
   }
 

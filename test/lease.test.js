@@ -229,3 +229,15 @@ test('Worker: stop() is bounded by drainMs even if an in-flight call never resol
   assert.equal(errors.length, 1, 'logs exactly the drain-timeout error');
   assert.match(errors[0][1], /drain timed out/);
 });
+
+test('RunStore: claim is round-robin by job, so one job\'s retry flood cannot starve the others', () => {
+  const { service, runs, clock } = testService();
+  for (const name of ['flood', 'quiet']) service.create({ name, schedule: { cron: '* * * * *' }, target: { url: `https://api.example/${name}` } }, 'console', clock.now());
+  // Five due runs of "flood", all older than the single due run of "quiet".
+  for (let i = 0; i < 5; i++) runs.insert({ jobName: 'flood', trigger: 'manual', status: 'pending', scheduledFor: clock.now() - 10_000 + i, maxAttempts: 3, nextAttemptAt: clock.now() - 10_000 + i }, clock.now() - 10_000 + i);
+  runs.insert({ jobName: 'quiet', trigger: 'manual', status: 'pending', scheduledFor: clock.now(), maxAttempts: 3, nextAttemptAt: clock.now() }, clock.now());
+  const claimed = runs.claim(clock.now(), 2, 30_000);
+  assert.deepEqual(claimed.map((r) => r.job_name), ['flood', 'quiet'], 'the first pass takes the earliest run of every job');
+  const next = runs.claim(clock.now(), 10, 30_000);
+  assert.deepEqual(next.map((r) => r.job_name), ['flood', 'flood', 'flood', 'flood'], 'then the remaining flood runs, oldest first');
+});
