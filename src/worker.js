@@ -63,7 +63,22 @@ export class Worker {
     /** @type {Set<Promise<void>>} */
     this.inFlight = new Set();
     this.lastMaintenance = 0;
-    this.counters = { succeeded: 0, failed: 0, retried: 0, skipped: 0 };
+    this.counters = { succeeded: 0, failed: 0, retried: 0, skipped: 0, cancelled: 0, autoDisabled: 0 };
+    /** One controller per in-flight run, so an operator's cancel can abort the call. @type {Map<number, AbortController>} */
+    this.controllers = new Map();
+  }
+
+  /**
+   * Abort the HTTP call of a run this process is executing (the API calls it right after marking
+   * the run `cancel_requested`, so an in-process cancel does not wait for the next heartbeat).
+   * Returns false when the run is not in flight here; another process's heartbeat picks it up.
+   * @param {number} id
+   */
+  abortRun(id) {
+    const c = this.controllers.get(id);
+    if (!c) return false;
+    c.abort();
+    return true;
   }
 
   start() {
@@ -137,9 +152,13 @@ export class Worker {
     this.#reclaimStale();
     this.#maintenance(now);
     if (!this.claiming) return 0;
+    // Paused: nothing fires and nothing new is claimed; in-flight calls finish. Due jobs pile up
+    // behind their pointer and follow their misfire policy once the pause is lifted.
+    if (this.service.isPaused(now)) return 0;
     const fired = this.service.fireDue(now, (job, err) => this.log.error({ err, job: job.name }, 'firing failed; the job stays due and is retried next pass'));
     for (const run of fired) {
-      if (run.status === 'skipped') { this.counters.skipped++; this.log.warn({ job: run.job_name, run: run.id }, 'firing skipped, previous run still active'); }
+      if (run.status === 'skipped') { this.counters.skipped++; this.log.warn({ job: run.job_name, run: run.id, reason: run.error }, 'firing skipped'); }
+      else if (run.error) this.log.warn({ job: run.job_name, run: run.id, note: run.error }, 'firing queued with a note');
     }
     const free = this.options.concurrency - this.inFlight.size;
     if (free <= 0) return 0;
@@ -175,28 +194,36 @@ export class Worker {
   async #execute(run) {
     const startedAt = this.now();
     const ownerToken = /** @type {string} */ (run.owner_token);
+    const control = new AbortController();
+    this.controllers.set(run.id, control);
+    // A run that was replaced or cancelled between claim and execute is aborted before the call.
+    if (run.cancel_requested === 1) control.abort();
     const heartbeat = setInterval(() => {
       try {
         const ok = this.runs.heartbeat(run.id, ownerToken, this.now(), this.options.leaseMs);
         if (!ok) this.log.warn({ job: run.job_name, run: run.id }, 'heartbeat found the lease already reassigned; ownership lost mid-call');
+        // An operator's cancel from another process arrives through the row; this process answers it here.
+        if (!control.signal.aborted && this.runs.cancelRequested(run.id)) control.abort();
       } catch (err) {
         this.log.warn({ err, job: run.job_name, run: run.id }, 'heartbeat failed; retried at the next beat');
       }
     }, this.options.heartbeatMs).unref();
     try {
       const job = this.jobs.get(run.job_name);
-      /** @type {{ startedAt: number, error: string|null, httpStatus: number|null, response: string|null, retryable: boolean }} */
+      /** @type {{ startedAt: number, error: string|null, httpStatus: number|null, response: string|null, retryable: boolean, cancelled?: boolean }} */
       let outcome;
       if (!job) {
         outcome = { startedAt, error: 'job no longer exists', httpStatus: null, response: null, retryable: false };
       } else {
         try {
           const target = JSON.parse(job.target);
-          const result = await this.caller.call({ job: job.name, run: run.public_id, attempt: run.attempt, target, targetKey: job.target_key, timeoutMs: job.timeout_ms });
+          const result = await this.caller.call({ job: job.name, run: run.public_id, attempt: run.attempt, target, targetKey: job.target_key, timeoutMs: job.timeout_ms, signal: control.signal });
           outcome = { startedAt, error: null, httpStatus: result.httpStatus, response: result.response, retryable: false };
         } catch (err) {
-          const e = /** @type {{ message: string, httpStatus?: number|null, response?: string, retryable?: boolean }} */ (err);
-          outcome = { startedAt, error: e.message, httpStatus: e.httpStatus ?? null, response: e.response || null, retryable: e.retryable === true };
+          const e = /** @type {{ message: string, code?: string, httpStatus?: number|null, response?: string, retryable?: boolean }} */ (err);
+          outcome = e.code === 'CANCELLED'
+            ? { startedAt, error: 'cancelled by operator', httpStatus: null, response: null, retryable: false, cancelled: true }
+            : { startedAt, error: e.message, httpStatus: e.httpStatus ?? null, response: e.response || null, retryable: e.retryable === true };
         }
       }
       const now = this.now();
@@ -209,13 +236,14 @@ export class Worker {
       this.#applyOutcome(updated, decision.status, now);
     } finally {
       clearInterval(heartbeat);
+      this.controllers.delete(run.id);
     }
   }
 
   /**
    * Pure: an attempt's outcome reduced to the shape `RunStore.finish` takes. No I/O.
    * @param {RunRow} run
-   * @param {{ startedAt: number, error: string|null, httpStatus: number|null, response: string|null, retryable: boolean }} o
+   * @param {{ startedAt: number, error: string|null, httpStatus: number|null, response: string|null, retryable: boolean, cancelled?: boolean }} o
    * @param {number} now
    * @returns {FinishOutcome}
    */
@@ -225,25 +253,33 @@ export class Worker {
     /** @type {Attempt[]} */
     const attempts = [...JSON.parse(run.attempts), { n: run.attempt, startedAt: new Date(o.startedAt).toISOString(), durationMs, httpStatus: o.httpStatus, error: o.error }];
     const retry = o.error !== null && o.retryable && run.attempt < run.max_attempts && job !== undefined;
-    const status = o.error === null ? 'succeeded' : retry ? 'retrying' : 'failed';
+    const status = o.cancelled ? 'cancelled' : o.error === null ? 'succeeded' : retry ? 'retrying' : 'failed';
     const nextAttemptAt = retry ? now + JobService.backoffMs(JSON.parse(/** @type {import('./types.js').JobRow} */ (job).retry), run.attempt, this.options.maxBackoffSec, this.random()) : null;
     return { status, finishedAt: status === 'retrying' ? null : now, durationMs, httpStatus: o.httpStatus, response: o.response, error: o.error, attempts, nextAttemptAt };
   }
 
   /**
-   * Side effects once an outcome is durably written: the job's `last_status` (terminal only),
-   * in-process counters and logging.
+   * Side effects once an outcome is durably written: the job's `last_status` (terminal only), the
+   * auto-disable after too many failures in a row, in-process counters and logging.
    * @param {RunRow} run The row as `finish` returned it.
-   * @param {'succeeded'|'retrying'|'failed'} status
+   * @param {'succeeded'|'retrying'|'failed'|'cancelled'} status
    * @param {number} now
    */
   #applyOutcome(run, status, now) {
-    if (status !== 'retrying') this.jobs.recordOutcome(run.job_name, now, status);
+    const exhausted = status !== 'retrying' && this.jobs.recordOutcome(run.job_name, now, status);
     this.counters[status === 'retrying' ? 'retried' : status]++;
     const meta = { job: run.job_name, run: run.public_id, attempt: run.attempt, status, httpStatus: run.http_status, durationMs: run.duration_ms, nextAttemptAt: run.next_attempt_at };
     if (status === 'failed') this.publisher.publish('ops.scheduler.job_failed', { job: run.job_name, run: run.public_id, attempts: run.attempt, httpStatus: run.http_status, error: run.error });
     if (status === 'succeeded') this.log.info(meta, 'run succeeded');
+    else if (status === 'cancelled') this.log.warn(meta, 'run cancelled by operator');
     else this.log[status === 'failed' ? 'error' : 'warn']({ ...meta, error: run.error }, status === 'failed' ? 'run failed' : 'attempt failed, retry scheduled');
+    if (exhausted && this.jobs.autoDisable(run.job_name, now)) {
+      this.counters.autoDisabled++;
+      const job = this.jobs.get(run.job_name);
+      const failures = job ? Number(job.consecutive_failures) : null;
+      this.publisher.publish('ops.scheduler.job_auto_disabled', { job: run.job_name, run: run.public_id, consecutiveFailures: failures, error: run.error });
+      this.log.error({ job: run.job_name, run: run.public_id, consecutiveFailures: failures }, 'job disabled itself after consecutive failures; enable it again once the target is fixed');
+    }
   }
 
   /**

@@ -111,8 +111,9 @@ export class SchedulerApi {
     registerInfo(app, {
       service: 'atc-scheduler',
       version: this.version,
-      capabilities: ['cron-schedule', 'one-off-schedule', 'retry-backoff', 'http-target'],
+      capabilities: ['cron-schedule', 'one-off-schedule', 'retry-backoff', 'http-target', 'misfire-policy', 'overlap-policy', 'concurrency-limit', 'jitter', 'auto-disable', 'cancel-in-flight', 'pause-all'],
       schemaVersion: this.db.schemaVersion,
+      extra: () => ({ paused: this.service.isPaused() }),
     });
     await app.register((api) => this.#registerV1(api), { prefix: '/v1' });
     await app.register((ops) => this.#registerMetrics(ops));
@@ -133,6 +134,7 @@ export class SchedulerApi {
     // Role checks run before body validation so a wrong role gets 403, not a schema error.
     const read = { preValidation: ApiKeyAuth.require('read') };
     const write = { preValidation: ApiKeyAuth.require('write') };
+    const admin = { preValidation: ApiKeyAuth.require('admin') };
     const name = (/** @type {FastifyRequest} */ r) => /** @type {{ name: string }} */ (r.params).name;
     const id = (/** @type {FastifyRequest} */ r) => {
       const publicId = /** @type {{ id: string }} */ (r.params).id;
@@ -174,7 +176,21 @@ export class SchedulerApi {
     // ---- runs
     api.get('/runs', { ...read, schema: { querystring: Schemas.runsQuery } }, async (request) => this.#runs(query(request)));
     api.get('/runs/:id', { ...read, schema: { params: Schemas.idParams } }, async (request) => ({ run: Views.run(s.run(id(request))) }));
-    api.post('/runs/:id/cancel', { config: { idempotent: true, audit: AuditClient.route('atc-scheduler.run.cancel', (r) => ({ type: 'run', id: /** @type {any} */ (r.params).id })) }, ...write, schema: { params: Schemas.idParams } }, async (request) => ({ run: Views.run(s.cancelRun(id(request))) }));
+    api.post('/runs/:id/cancel', { config: { idempotent: true, audit: AuditClient.route('atc-scheduler.run.cancel', (r) => ({ type: 'run', id: /** @type {any} */ (r.params).id }), (_r, b) => ({ status: b?.run?.status })) }, ...write, schema: { params: Schemas.idParams } }, async (request) => {
+      const internal = id(request);
+      const row = s.cancelRun(internal);
+      // In-process worker: abort the call now instead of waiting for its next heartbeat.
+      if (row.status === 'running') this.worker?.abortRun(internal);
+      return { run: Views.run(row) };
+    });
+
+    // ---- pause-all (admin): nothing fires or is claimed until resumed; in-flight calls finish.
+    api.get('/pause', read, async () => Views.pause(s.pauseState()));
+    api.post('/pause', { config: { audit: AuditClient.route('atc-scheduler.pause.set', () => ({ type: 'scheduler', id: 'pause' }), (r) => ({ until: /** @type {any} */ (r.body)?.until ?? null })) }, ...admin, schema: { body: Schemas.pause } }, async (request) => Views.pause(s.pause(/** @type {any} */ (request.body ?? {}), request.apiKey.id)));
+    api.delete('/pause', { config: { audit: AuditClient.route('atc-scheduler.pause.clear', () => ({ type: 'scheduler', id: 'pause' })) }, ...admin }, async () => {
+      const lifted = s.resume();
+      return { ...Views.pause(null), lifted: lifted === null ? null : Views.pause(lifted) };
+    });
 
     // ---- helpers for operators and consoles
     api.get('/schedule/preview', { ...read, schema: { querystring: Schemas.previewQuery } }, async (request) => {
@@ -201,7 +217,8 @@ export class SchedulerApi {
     const j = this.jobs.counts();
     const r = this.runs.stats(now - SchedulerApi.STATS_WINDOW_MS);
     return {
-      jobs: { total: j.total, enabled: j.enabled, scheduled: j.scheduled, nextDueAt: Views.iso(j.nextDueAt) },
+      paused: this.service.isPaused(now),
+      jobs: { total: j.total, enabled: j.enabled, scheduled: j.scheduled, autoDisabled: j.autoDisabled, nextDueAt: Views.iso(j.nextDueAt) },
       runs: { byStatus: r.byStatus, last24h: r.recentByStatus, avgDurationMs24h: r.recentAvgDurationMs, topFailures24h: r.recentFailures },
       worker: this.worker
         ? { running: this.worker.running, inFlight: this.worker.inFlight.size, concurrency: this.config.workerConcurrency, sinceStart: { ...this.worker.counters } }
@@ -217,7 +234,7 @@ export class SchedulerApi {
       const r = this.runs.stats(Date.now() - SchedulerApi.STATS_WINDOW_MS);
       // Process-local since-start counters: zero (not omitted) from an API-only process — honest,
       // since this process itself never finished a run, rather than a gap a scraper has to explain.
-      const c = this.worker?.counters ?? { succeeded: 0, failed: 0, retried: 0, skipped: 0 };
+      const c = this.worker?.counters ?? { succeeded: 0, failed: 0, retried: 0, skipped: 0, cancelled: 0, autoDisabled: 0 };
       const inFlight = this.worker ? this.worker.inFlight.size : this.runs.runningCount();
       reply.type('text/plain; version=0.0.4; charset=utf-8');
       return [
@@ -225,6 +242,7 @@ export class SchedulerApi {
         '# TYPE scheduler_jobs gauge',
         `scheduler_jobs{state="enabled"} ${j.enabled}`,
         `scheduler_jobs{state="disabled"} ${j.total - j.enabled}`,
+        `scheduler_jobs{state="auto_disabled"} ${j.autoDisabled}`,
         '# HELP scheduler_runs Stored runs by status.',
         '# TYPE scheduler_runs gauge',
         ...RunStore.STATUSES.map((s) => `scheduler_runs{status="${s}"} ${r.byStatus[s]}`),
@@ -233,6 +251,13 @@ export class SchedulerApi {
         `scheduler_runs_finished_total{status="succeeded"} ${c.succeeded}`,
         `scheduler_runs_finished_total{status="failed"} ${c.failed}`,
         `scheduler_runs_finished_total{status="skipped"} ${c.skipped}`,
+        `scheduler_runs_finished_total{status="cancelled"} ${c.cancelled}`,
+        '# HELP scheduler_jobs_auto_disabled_total Jobs that disabled themselves after consecutive failures since process start. Zero from an API-only process.',
+        '# TYPE scheduler_jobs_auto_disabled_total counter',
+        `scheduler_jobs_auto_disabled_total ${c.autoDisabled}`,
+        '# HELP scheduler_paused 1 while the pause-all switch is set (nothing fires or is claimed), else 0.',
+        '# TYPE scheduler_paused gauge',
+        `scheduler_paused ${this.service.isPaused() ? 1 : 0}`,
         '# HELP scheduler_attempts_retried_total Attempts that failed and were rescheduled since process start. Zero from an API-only process.',
         '# TYPE scheduler_attempts_retried_total counter',
         `scheduler_attempts_retried_total ${c.retried}`,

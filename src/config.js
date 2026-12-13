@@ -53,6 +53,9 @@ export class Config {
     this.rateLimitMax = v.rateLimitMax;
     this.leaseMs = v.leaseMs;
     this.heartbeatMs = v.heartbeatMs;
+    this.misfireThresholdMs = v.misfireThresholdMs;
+    this.maxCatchUp = v.maxCatchUp;
+    this.defaultDisableAfterFailures = v.defaultDisableAfterFailures;
     Object.freeze(this);
   }
 
@@ -129,6 +132,10 @@ export class Config {
       rateLimitMax: r.integer('RATE_LIMIT_MAX', 600, { min: 1 }),
       leaseMs,
       heartbeatMs,
+      // A firing later than this is a misfire (worker down, paused); below it is ordinary poll latency.
+      misfireThresholdMs: r.integer('MISFIRE_THRESHOLD_MS', 60_000, { min: 1_000, max: 86_400_000 }),
+      maxCatchUp: r.integer('MAX_CATCH_UP', 10, { min: 1, max: 1_000 }),
+      defaultDisableAfterFailures: r.integer('DEFAULT_DISABLE_AFTER_FAILURES', 0, { min: 0, max: 1_000 }),
     });
   }
 

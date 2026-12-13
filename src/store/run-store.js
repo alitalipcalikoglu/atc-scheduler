@@ -21,7 +21,9 @@ import { randomUUID } from 'node:crypto';
  * with a previous one.
  */
 export class RunStore {
-  static COLUMNS = 'id, job_name, trigger, status, scheduled_for, attempt, max_attempts, next_attempt_at, started_at, finished_at, duration_ms, http_status, response, error, attempts, created_at, owner_token, lease_until, public_id';
+  static COLUMNS = 'id, job_name, trigger, status, scheduled_for, attempt, max_attempts, next_attempt_at, started_at, finished_at, duration_ms, http_status, response, error, attempts, created_at, owner_token, lease_until, public_id, cancel_requested';
+  /** How many due candidates a claim reads beyond its limit, so jobs at their concurrency cap do not hide the others. */
+  static CLAIM_LOOKAHEAD = 200;
   static ACTIVE = /** @type {const} */ (['pending', 'running', 'retrying']);
   static STATUSES = /** @type {const} */ (['pending', 'running', 'retrying', 'succeeded', 'failed', 'skipped', 'cancelled']);
 
@@ -36,6 +38,12 @@ export class RunStore {
       active: db.prepare(`SELECT id FROM runs WHERE job_name = ? AND status IN ('pending', 'running', 'retrying') LIMIT 1`),
       // Round-robin across jobs: the earliest due run of every job first, then every job's second, so one job's retry flood cannot starve the others.
       due: db.prepare(`SELECT ${C} FROM (SELECT ${C}, ROW_NUMBER() OVER (PARTITION BY job_name ORDER BY next_attempt_at, id) AS turn FROM runs WHERE status IN ('pending', 'retrying') AND next_attempt_at <= ?) ORDER BY turn, next_attempt_at, id LIMIT ?`),
+      runningByJob: db.prepare(`SELECT job_name, COUNT(*) AS n FROM runs WHERE status = 'running' GROUP BY job_name`),
+      concurrency: db.prepare(`SELECT max_concurrency FROM jobs WHERE name = ?`),
+      requestCancel: db.prepare(`UPDATE runs SET cancel_requested = 1 WHERE id = ? AND status = 'running'`),
+      cancelRequested: db.prepare(`SELECT cancel_requested FROM runs WHERE id = ?`),
+      cancelQueued: db.prepare(`UPDATE runs SET status = 'cancelled', finished_at = ?, error = ?, next_attempt_at = NULL WHERE job_name = ? AND status IN ('pending', 'retrying')`),
+      requestCancelRunning: db.prepare(`UPDATE runs SET cancel_requested = 1 WHERE job_name = ? AND status = 'running' AND cancel_requested = 0`),
       start: db.prepare(`UPDATE runs SET status = 'running', attempt = attempt + 1, started_at = ?, next_attempt_at = NULL, owner_token = ?, lease_until = ? WHERE id = ? AND status IN ('pending', 'retrying')`),
       finish: db.prepare(`UPDATE runs SET status = ?, finished_at = ?, duration_ms = ?, http_status = ?, response = ?, error = ?, attempts = ?, next_attempt_at = ?, owner_token = NULL, lease_until = NULL WHERE id = ? AND owner_token = ? AND status = 'running'`),
       heartbeat: db.prepare(`UPDATE runs SET lease_until = ? WHERE id = ? AND owner_token = ? AND status = 'running'`),
@@ -81,15 +89,37 @@ export class RunStore {
   /**
    * Move due runs to `running`, each with a fresh lease, and return them. One transaction, so two
    * loops (in this process or another sharing the file) never claim the same row. Due runs are
-   * handed out round-robin by job (see the `due` statement), not purely by due time.
+   * handed out round-robin by job (see the `due` statement), not purely by due time, and a job never
+   * has more than its `max_concurrency` runs executing at once across every process: a due run of a
+   * job at its cap waits for the next pass.
    * @param {number} now
    * @param {number} limit
    * @param {number} leaseMs
    */
   claim(now, limit, leaseMs) {
     return this.db.transaction(() => {
-      const rows = /** @type {RunRow[]} */ (this.stmt.due.all(now, limit));
-      return rows.map((r) => { this.stmt.start.run(now, randomUUID(), now + leaseMs, r.id); return /** @type {RunRow} */ (this.get(r.id)); });
+      const rows = /** @type {RunRow[]} */ (this.stmt.due.all(now, limit + RunStore.CLAIM_LOOKAHEAD));
+      /** @type {Map<string, number>} */
+      const running = new Map(/** @type {{ job_name: string, n: number }[]} */ (this.stmt.runningByJob.all()).map((r) => [r.job_name, Number(r.n)]));
+      /** @type {Map<string, number>} */
+      const caps = new Map();
+      /** @type {RunRow[]} */
+      const claimed = [];
+      for (const r of rows) {
+        if (claimed.length >= limit) break;
+        let cap = caps.get(r.job_name);
+        if (cap === undefined) {
+          const j = /** @type {{ max_concurrency: number }|undefined} */ (this.stmt.concurrency.get(r.job_name));
+          cap = j ? Number(j.max_concurrency) : 1;
+          caps.set(r.job_name, cap);
+        }
+        const n = running.get(r.job_name) ?? 0;
+        if (n >= cap) continue;
+        running.set(r.job_name, n + 1);
+        this.stmt.start.run(now, randomUUID(), now + leaseMs, r.id);
+        claimed.push(/** @type {RunRow} */ (this.get(r.id)));
+      }
+      return claimed;
     });
   }
 
@@ -142,9 +172,35 @@ export class RunStore {
     return Number(/** @type {{ n: number }} */ (this.stmt.runningCount.get()).n);
   }
 
-  /** @param {number} id @param {string} reason @param {number} [now] */
+  /** Cancel a queued or retrying run outright. @param {number} id @param {string} reason @param {number} [now] */
   cancel(id, reason, now = Date.now()) {
     return Number(this.stmt.cancel.run(now, reason, id).changes) > 0;
+  }
+
+  /**
+   * Ask the worker that owns a running run to abort its call. The row stays `running` until that
+   * worker records the `cancelled` outcome (at once in-process; within a heartbeat from another process).
+   * @param {number} id
+   */
+  requestCancel(id) {
+    return Number(this.stmt.requestCancel.run(id).changes) > 0;
+  }
+
+  /** @param {number} id */
+  cancelRequested(id) {
+    const r = /** @type {{ cancel_requested: number }|undefined} */ (this.stmt.cancelRequested.get(id));
+    return r !== undefined && Number(r.cancel_requested) === 1;
+  }
+
+  /**
+   * Overlap policy `replace`: every queued or retrying run of the job is cancelled now and every
+   * running one asked to stop. Returns how many of each.
+   * @param {string} jobName @param {string} reason @param {number} now
+   */
+  replaceActive(jobName, reason, now) {
+    const cancelled = Number(this.stmt.cancelQueued.run(now, reason, jobName).changes);
+    const aborting = Number(this.stmt.requestCancelRunning.run(jobName).changes);
+    return { cancelled, aborting };
   }
 
   /** @param {number} before */

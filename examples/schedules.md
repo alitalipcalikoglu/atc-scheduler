@@ -58,10 +58,10 @@ scurl "$SCHED/v1/schedule/preview?cron=0%209%20*%20*%20mon-fri&timezone=Europe/I
 
 ## When the process was down
 
-Each job stores only its next firing. If the service was stopped from 02:00 to 05:00, a job due at 03:00 and 04:00 fires **once** right after start (its pointer still says 03:00), then continues from the next regular slot. Runs record `scheduledFor` (the slot) separately from `startedAt`, so the delay is visible. If catching up is wrong for a job, pause it before planned downtime.
+Each job stores only its next firing. If the service was stopped from 02:00 to 05:00, a job due at 03:00 and 04:00 has one misfire at start, and its `misfire` policy decides: `fire_now` (default) fires **once** right after start (the run's `scheduledFor` says 03:00), `skip` records one `skipped` run and waits for the next regular slot, `catch_up` queues a run for 03:00 and one for 04:00. Runs record `scheduledFor` (the slot) separately from `startedAt`, so the delay is visible. For planned downtime, pause the whole service (`POST /v1/pause`, [pause-all.md](pause-all.md)) or set the right policy per job ([firing-policies.md](firing-policies.md)).
 
 ## When the previous run is still going
 
-A firing whose job still has an active run (`pending`, `running` or `retrying`) is recorded as a `skipped` run with `error: "previous run still active"`, and the pointer moves on. Nothing queues up behind a slow or retrying job. `lastStatus` on the job shows `skipped`; look at the active run to see why.
+With the default `overlap: skip`, a firing whose job still has an active run (`pending`, `running` or `retrying`) is recorded as a `skipped` run with `error: "previous run still active"`, and the pointer moves on. Nothing queues up behind a slow or retrying job. `lastStatus` on the job shows `skipped`; look at the active run to see why. `overlap: queue` and `overlap: replace` behave differently, see [firing-policies.md](firing-policies.md).
 
 Keep in mind that a job retrying for an hour with a 5-minute schedule produces twelve skipped rows; that is intended, it is the record of what did not happen.

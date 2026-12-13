@@ -6,10 +6,11 @@
 |---|---|---|
 | `write` | create, update, delete jobs; trigger and cancel runs | deploy tooling |
 | `read` | list jobs and runs, stats, preview, target-key names, timezones, metrics | dashboards |
-| `readwrite` | both (default) | the admin console |
+| `readwrite` | both (default) | deploy tooling that also reads |
+| `admin` | everything, plus the pause-all switch (`POST`/`DELETE /v1/pause`) | the admin console |
 
 ```env
-SCHEDULER_API_KEYS=console:3f9a…,deploy:71cc…:write,grafana:b02e…:read
+SCHEDULER_API_KEYS=console:3f9a…:admin,deploy:71cc…:write,grafana:b02e…:read
 ```
 
 The key id is recorded as `createdBy` on jobs. Secrets are compared in constant time against every configured secret; a wrong key costs the same as a right one.

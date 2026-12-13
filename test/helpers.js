@@ -11,6 +11,7 @@ import { Signer } from '../src/net/signer.js';
 import { HeartbeatStore } from '../src/store/heartbeat-store.js';
 import { JobStore } from '../src/store/job-store.js';
 import { RunStore } from '../src/store/run-store.js';
+import { StateStore } from '../src/store/state-store.js';
 import { Worker } from '../src/worker.js';
 
 export const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
@@ -18,6 +19,7 @@ export const VERSION = JSON.parse(readFileSync(new URL('../package.json', import
 export const RW_KEY = 'k'.repeat(40);
 export const READ_KEY = 'r'.repeat(40);
 export const WRITE_KEY = 'w'.repeat(40);
+export const OPS_KEY = 'o'.repeat(40);
 export const SIGNING = 's'.repeat(40);
 export const FLAGS_TOKEN = 'f'.repeat(40);
 
@@ -27,7 +29,7 @@ export function testEnv(overrides = {}) {
     PORT: '0',
     ALLOW_EPHEMERAL_PORT: 'true',
     ALLOW_INSECURE_URLS: 'true',
-    SCHEDULER_API_KEYS: `console:${RW_KEY},dashboard:${READ_KEY}:read,deployer:${WRITE_KEY}:write`,
+    SCHEDULER_API_KEYS: `console:${RW_KEY}:admin,dashboard:${READ_KEY}:read,deployer:${WRITE_KEY}:write,ops:${OPS_KEY}`,
     SIGNING_SECRET: SIGNING,
     TARGET_KEYS: `flags:${FLAGS_TOKEN}`,
     TARGET_ALLOW_HTTP: 'true',
@@ -71,11 +73,12 @@ export function testService(overrides, publisher) {
   const jobs = new JobStore(db);
   const runs = new RunStore(db);
   const presence = new HeartbeatStore(db);
+  const state = new StateStore(db);
   const guard = new NetGuard({ allowHttp: config.targetAllowHttp, allowPrivate: config.targetAllowPrivate, allowedHosts: config.targetAllowedHosts });
-  const service = new JobService({ db, jobs, runs, guard, schedule: new ScheduleRule({ defaultTimezone: config.defaultTimezone }), options: config, now: clock.now });
+  const service = new JobService({ db, jobs, runs, state, guard, schedule: new ScheduleRule({ defaultTimezone: config.defaultTimezone }), options: config, now: clock.now, random: () => 0 });
   const caller = new HttpCaller({ signer: new Signer(config.signingSecret), guard, targetKeys: config.targetKeys, now: clock.now });
-  const worker = new Worker({ service, jobs, runs, presence, caller, log: silent, options: { concurrency: config.workerConcurrency, pollMs: config.pollMs, retentionDays: config.runRetentionDays, maxBackoffSec: config.maxBackoffSec, leaseMs: config.leaseMs, heartbeatMs: config.heartbeatMs, drainMs: 5_000 }, publisher, now: clock.now, random: () => 0 });
-  return { config, clock, db, jobs, runs, presence, guard, service, caller, worker, now: clock.now, version: VERSION };
+  const worker = new Worker({ service, jobs, runs, presence, caller, log: silent, options: { concurrency: config.workerConcurrency, pollMs: config.pollMs, retentionDays: config.runRetentionDays, maxBackoffSec: config.maxBackoffSec, leaseMs: config.leaseMs, heartbeatMs: config.heartbeatMs, drainMs: 5_000 }, publisher, now: clock.now, random: () => 0.5 });
+  return { config, clock, db, jobs, runs, presence, state, guard, service, caller, worker, now: clock.now, version: VERSION };
 }
 
 /**

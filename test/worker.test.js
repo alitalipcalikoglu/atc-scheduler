@@ -36,7 +36,7 @@ test('Worker: successful call carries signature, run headers, bearer token and b
   assert.equal('x-request-id' in req.headers, false);
   assert.ok(new Signer(SIGNING).verify(req.body, String(req.headers['x-scheduler-signature']), { now: clock.now(), scope: { method: req.method, path: req.url } }), 'signature verifies against method, path and the raw body');
   assert.equal(new Signer(SIGNING).verify(req.body, String(req.headers['x-scheduler-signature']), { now: clock.now(), scope: { method: req.method, path: '/elsewhere' } }), false, 'a captured signature does not transfer to another path');
-  assert.deepEqual(worker.counters, { succeeded: 1, failed: 0, retried: 0, skipped: 0 });
+  assert.deepEqual(worker.counters, { succeeded: 1, failed: 0, retried: 0, skipped: 0, cancelled: 0, autoDisabled: 0 });
 });
 
 test('Worker: GET without body signs the empty string and sends no token without targetKey', async (t) => {
@@ -85,7 +85,7 @@ test('Worker: retryable failures back off exponentially, then succeed', async (t
   assert.deepEqual(JSON.parse(r.attempts).map((/** @type {any} */ a) => [a.n, a.httpStatus, a.error === null]), [[1, 503, false], [2, 503, false], [3, 200, true]]);
   assert.equal(r.error, null, 'error cleared on success');
   assert.equal(jobs.get('flaky')?.last_status, 'succeeded');
-  assert.deepEqual(worker.counters, { succeeded: 1, failed: 0, retried: 2, skipped: 0 });
+  assert.deepEqual(worker.counters, { succeeded: 1, failed: 0, retried: 2, skipped: 0, cancelled: 0, autoDisabled: 0 });
 });
 
 test('Worker: non-retryable status fails at once; exhausted retries fail', async (t) => {
@@ -107,7 +107,7 @@ test('Worker: non-retryable status fails at once; exhausted retries fail', async
   assert.equal(runs.get(broken.id)?.attempt, 2);
   assert.equal(jobs.get('broken')?.last_status, 'failed');
   assert.equal(target.received.length, 3);
-  assert.deepEqual(worker.counters, { succeeded: 0, failed: 2, retried: 1, skipped: 0 });
+  assert.deepEqual(worker.counters, { succeeded: 0, failed: 2, retried: 1, skipped: 0, cancelled: 0, autoDisabled: 0 });
   assert.deepEqual(events.map(([t, d]) => `${t}:${d.job}:${d.attempts}:${d.httpStatus}`).sort(), ['ops.scheduler.job_failed:broken:2:500', 'ops.scheduler.job_failed:gone:1:404'], 'only terminal failures are events, not retries');
 });
 

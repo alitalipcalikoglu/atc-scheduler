@@ -43,6 +43,29 @@
  * @property {number} rateLimitMax
  * @property {number} leaseMs          How long a claimed run's lease lasts without a heartbeat.
  * @property {number} heartbeatMs      How often an in-flight run's lease is renewed; must be < leaseMs.
+ * @property {number} misfireThresholdMs  A firing this much past its time is a misfire, handled by the job's `misfire` policy.
+ * @property {number} maxCatchUp       Most missed occurrences one `catch_up` misfire turns into runs.
+ * @property {number} defaultDisableAfterFailures  `disableAfterFailures` for jobs that do not set it (0 = never).
+ */
+
+/**
+ * What a late firing does. `fire_now`: one run now; `skip`: no run, next occurrence; `catch_up`: one
+ * run per missed occurrence, up to `MAX_CATCH_UP`.
+ * @typedef {'fire_now'|'skip'|'catch_up'} MisfirePolicy
+ */
+
+/**
+ * What a firing does while the job already has an active run. `skip`: record a `skipped` run;
+ * `queue`: queue it behind the active one; `replace`: cancel the active run(s), then queue it.
+ * @typedef {'skip'|'queue'|'replace'} OverlapPolicy
+ */
+
+/**
+ * Service-wide pause. `until` null = until resumed by hand.
+ * @typedef {object} PauseState
+ * @property {number} at
+ * @property {string} by
+ * @property {number|null} until
  */
 
 /** @typedef {import('./config.js').Config} Config */
@@ -86,6 +109,15 @@
  * @property {string} created_by
  * @property {number} created_at
  * @property {number} updated_at
+ * @property {MisfirePolicy} misfire
+ * @property {OverlapPolicy} overlap
+ * @property {number} max_concurrency       Runs of this job that may execute at once (1 = serial).
+ * @property {number} min_interval_sec      Minimum spacing between two scheduled firings (0 = the schedule's own).
+ * @property {number} jitter_sec            Random delay added to each scheduled firing, 0..jitter_sec seconds.
+ * @property {number|null} next_base_at     `next_run_at` before jitter; the schedule advances from here.
+ * @property {number} disable_after_failures  Consecutive failed runs that disable the job (0 = never).
+ * @property {number} consecutive_failures
+ * @property {string|null} disabled_reason  `failures` when the job disabled itself; null otherwise.
  */
 
 /** @typedef {'pending'|'running'|'retrying'|'succeeded'|'failed'|'skipped'|'cancelled'} RunStatus */
@@ -112,13 +144,14 @@
  * @property {number} created_at
  * @property {string|null} owner_token The fencing token of whoever currently holds the lease; null when not `running`.
  * @property {number|null} lease_until ms since epoch; null when not `running` (or a pre-Stage-6 leftover row).
+ * @property {number} cancel_requested 1 once an operator asked for a running run to stop; the owning worker aborts the call.
  */
 
 /**
  * The shape {@link import('./store/run-store.js').RunStore#finish} takes — an attempt's outcome
  * already reduced to a terminal or retrying decision.
  * @typedef {object} FinishOutcome
- * @property {'succeeded'|'retrying'|'failed'} status
+ * @property {'succeeded'|'retrying'|'failed'|'cancelled'} status
  * @property {number|null} finishedAt
  * @property {number} durationMs
  * @property {number|null} httpStatus

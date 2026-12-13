@@ -66,7 +66,7 @@ test('JobService: firing, overlap, manual trigger and cancel', () => {
   service.create({ name: 'j', schedule: { cron: '0 * * * *' }, target: { url: 'https://api.example/x' }, retry: { max: 2 } }, 'console', T0);
   service.create({ name: 'once', schedule: { at: '2026-09-17T11:00:00Z' }, target: { url: 'https://api.example/x' } }, 'console', T0);
   assert.deepEqual(service.fireDue(clock.now()), [], 'nothing due yet');
-  assert.equal(service.fire({ .../** @type {any} */ (jobs.get('j')), next_run_at: 1 }, clock.now()), null, 'pointer mismatch: nothing fired');
+  assert.deepEqual(service.fire({ .../** @type {any} */ (jobs.get('j')), next_run_at: 1 }, clock.now()), [], 'pointer mismatch: nothing fired');
   clock.advance(61 * 60_000); // 11:01
   const fired = service.fireDue(clock.now());
   assert.deepEqual(fired.map((r) => [r.job_name, r.status, r.max_attempts]), [['j', 'pending', 3], ['once', 'pending', 4]]);
@@ -132,6 +132,7 @@ test('Schedule: at needs an explicit offset, cron and at exclude each other; bac
   const job = service.create({ ...ok, schedule: { at: '2999-01-01T10:00:00+03:00' } }, 'console', clock.now());
   assert.equal(JSON.parse(job.schedule).at, '2999-01-01T07:00:00.000Z');
   assert.equal(JobService.backoffMs({ max: 3, backoffSec: 30 }, 2, 3600), 60_000, 'no draw, no jitter');
-  assert.equal(JobService.backoffMs({ max: 3, backoffSec: 30 }, 2, 3600, 0), 60_000);
-  assert.equal(JobService.backoffMs({ max: 3, backoffSec: 30 }, 2, 3600, 0.999), Math.round(60_000 * (1 + 0.2 * 0.999)));
+  assert.equal(JobService.backoffMs({ max: 3, backoffSec: 30 }, 2, 3600, 0.5), 60_000, 'the middle draw is the exact delay');
+  assert.equal(JobService.backoffMs({ max: 3, backoffSec: 30 }, 2, 3600, 0), 48_000, '-20 %');
+  assert.equal(JobService.backoffMs({ max: 3, backoffSec: 30 }, 2, 3600, 0.999), Math.round(60_000 * (1 + 0.2 * 0.998)), '+20 %');
 });

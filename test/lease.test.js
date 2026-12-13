@@ -9,6 +9,7 @@ import { Signer } from '../src/net/signer.js';
 import { HeartbeatStore } from '../src/store/heartbeat-store.js';
 import { JobStore } from '../src/store/job-store.js';
 import { RunStore } from '../src/store/run-store.js';
+import { StateStore } from '../src/store/state-store.js';
 import { Worker } from '../src/worker.js';
 import { SIGNING, targetServer, testService } from './helpers.js';
 
@@ -128,7 +129,7 @@ test('Worker: heartbeat keeps a long in-flight call owned across the original le
   const runs = new RunStore(db);
   const presence = new HeartbeatStore(db);
   const guard = new NetGuard({ allowHttp: true, allowPrivate: true, allowedHosts: [] });
-  const service = new JobService({ db, jobs, runs, guard, schedule: new ScheduleRule({ defaultTimezone: 'UTC' }), options: { targetKeys: new Map(), defaultTimeoutMs: 5000, maxTimeoutMs: 10000, maxRetries: 5, maxBackoffSec: 60, maxBodyBytes: 16384 } });
+  const service = new JobService({ db, jobs, runs, state: new StateStore(db), guard, schedule: new ScheduleRule({ defaultTimezone: 'UTC' }), options: { targetKeys: new Map(), defaultTimeoutMs: 5000, maxTimeoutMs: 10000, maxRetries: 5, maxBackoffSec: 60, maxBodyBytes: 16384, misfireThresholdMs: 60_000, maxCatchUp: 10, defaultDisableAfterFailures: 0 } });
   const caller = new HttpCaller({ signer: new Signer(SIGNING), guard, targetKeys: new Map() });
   const worker = new Worker({ service, jobs, runs, presence, caller, log: silent, options: { concurrency: 1, pollMs: 50, retentionDays: 30, maxBackoffSec: 60, leaseMs: 120, heartbeatMs: 40, drainMs: 5_000 } });
   service.create({ name: 'slow', schedule: { cron: '* * * * *' }, target: { url: `${target.url}/x` }, timeoutMs: 2000 }, 'console');
@@ -147,7 +148,7 @@ test('Worker: without a heartbeat, a call longer than the lease is reclaimable m
   const runs = new RunStore(db);
   const presence = new HeartbeatStore(db);
   const guard = new NetGuard({ allowHttp: true, allowPrivate: true, allowedHosts: [] });
-  const service = new JobService({ db, jobs, runs, guard, schedule: new ScheduleRule({ defaultTimezone: 'UTC' }), options: { targetKeys: new Map(), defaultTimeoutMs: 5000, maxTimeoutMs: 10000, maxRetries: 5, maxBackoffSec: 60, maxBodyBytes: 16384 } });
+  const service = new JobService({ db, jobs, runs, state: new StateStore(db), guard, schedule: new ScheduleRule({ defaultTimezone: 'UTC' }), options: { targetKeys: new Map(), defaultTimeoutMs: 5000, maxTimeoutMs: 10000, maxRetries: 5, maxBackoffSec: 60, maxBodyBytes: 16384, misfireThresholdMs: 60_000, maxCatchUp: 10, defaultDisableAfterFailures: 0 } });
   const caller = new HttpCaller({ signer: new Signer(SIGNING), guard, targetKeys: new Map() });
   // heartbeatMs longer than the whole call: the lease will lapse before any renewal fires.
   const worker = new Worker({ service, jobs, runs, presence, caller, log: silent, options: { concurrency: 1, pollMs: 50, retentionDays: 30, maxBackoffSec: 60, leaseMs: 60, heartbeatMs: 10_000, drainMs: 5_000 } });
@@ -232,7 +233,8 @@ test('Worker: stop() is bounded by drainMs even if an in-flight call never resol
 
 test('RunStore: claim is round-robin by job, so one job\'s retry flood cannot starve the others', () => {
   const { service, runs, clock } = testService();
-  for (const name of ['flood', 'quiet']) service.create({ name, schedule: { cron: '* * * * *' }, target: { url: `https://api.example/${name}` } }, 'console', clock.now());
+  // maxConcurrency lifted: this test is about the order, the per-job cap has its own test.
+  for (const name of ['flood', 'quiet']) service.create({ name, schedule: { cron: '* * * * *' }, target: { url: `https://api.example/${name}` }, maxConcurrency: 64 }, 'console', clock.now());
   // Five due runs of "flood", all older than the single due run of "quiet".
   for (let i = 0; i < 5; i++) runs.insert({ jobName: 'flood', trigger: 'manual', status: 'pending', scheduledFor: clock.now() - 10_000 + i, maxAttempts: 3, nextAttemptAt: clock.now() - 10_000 + i }, clock.now() - 10_000 + i);
   runs.insert({ jobName: 'quiet', trigger: 'manual', status: 'pending', scheduledFor: clock.now(), maxAttempts: 3, nextAttemptAt: clock.now() }, clock.now());

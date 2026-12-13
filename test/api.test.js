@@ -126,11 +126,12 @@ test('API: manual runs, run listing, cancel, and the worker end to end', async (
   assert.equal(target.received.filter((r) => r.url === '/fail').length, 1, 'cancelled run is not retried');
 
   const stats = json(await app.inject({ url: '/v1/stats', headers: bearer(READ_KEY) }));
-  assert.deepEqual(stats.jobs, { total: 2, enabled: 2, scheduled: 2, nextDueAt: '2026-09-18T00:00:00.000Z' });
+  assert.deepEqual(stats.jobs, { total: 2, enabled: 2, scheduled: 2, autoDisabled: 0, nextDueAt: '2026-09-18T00:00:00.000Z' });
+  assert.equal(stats.paused, false);
   assert.deepEqual(stats.runs.byStatus, { pending: 0, running: 0, retrying: 0, succeeded: 1, failed: 0, skipped: 0, cancelled: 1 });
   assert.equal(stats.runs.last24h.succeeded, 1);
   assert.equal(typeof stats.runs.avgDurationMs24h, 'number');
-  assert.deepEqual(stats.worker.sinceStart, { succeeded: 1, failed: 0, retried: 1, skipped: 0 });
+  assert.deepEqual(stats.worker.sinceStart, { succeeded: 1, failed: 0, retried: 1, skipped: 0, cancelled: 0, autoDisabled: 0 });
   const metrics = await app.inject({ url: '/metrics', headers: bearer(READ_KEY) });
   assert.match(metrics.body, /scheduler_runs\{status="succeeded"\} 1\n/);
   assert.match(metrics.body, /scheduler_runs_finished_total\{status="succeeded"\} 1\n/);
@@ -186,7 +187,8 @@ test('API: /v1/info', async (t) => {
   assert.equal(body.service, 'atc-scheduler');
   assert.equal(body.version, VERSION);
   assert.equal(body.apiVersion, 'v1');
-  assert.deepEqual(body.capabilities, ['cron-schedule', 'one-off-schedule', 'retry-backoff', 'http-target']);
+  assert.deepEqual(body.capabilities, ['cron-schedule', 'one-off-schedule', 'retry-backoff', 'http-target', 'misfire-policy', 'overlap-policy', 'concurrency-limit', 'jitter', 'auto-disable', 'cancel-in-flight', 'pause-all']);
+  assert.equal(body.paused, false);
   assert.equal(typeof body.schemaVersion, 'number');
   assert.equal(typeof body.serviceCore, 'string');
 });

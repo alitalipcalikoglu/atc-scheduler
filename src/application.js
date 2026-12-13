@@ -13,6 +13,7 @@ import { Signer } from './net/signer.js';
 import { HeartbeatStore } from './store/heartbeat-store.js';
 import { JobStore } from './store/job-store.js';
 import { RunStore } from './store/run-store.js';
+import { StateStore } from './store/state-store.js';
 import { Worker } from './worker.js';
 import { EventPublisher } from './events/event-publisher.js';
 
@@ -47,8 +48,9 @@ export class Application {
     this.jobs = new JobStore(this.db);
     this.runs = new RunStore(this.db);
     this.presence = new HeartbeatStore(this.db);
+    this.state = new StateStore(this.db);
     const guard = new NetGuard({ allowHttp: config.targetAllowHttp, allowPrivate: config.targetAllowPrivate, allowedHosts: config.targetAllowedHosts });
-    this.service = new JobService({ db: this.db, jobs: this.jobs, runs: this.runs, guard, schedule: new ScheduleRule({ defaultTimezone: config.defaultTimezone }), options: config });
+    this.service = new JobService({ db: this.db, jobs: this.jobs, runs: this.runs, state: this.state, guard, schedule: new ScheduleRule({ defaultTimezone: config.defaultTimezone }), options: config });
     this.caller = new HttpCaller({ signer: new Signer(config.signingSecret), guard, targetKeys: config.targetKeys });
     /** @type {import('fastify').FastifyInstance|null} */
     this.app = null;

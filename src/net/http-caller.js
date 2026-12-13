@@ -32,10 +32,11 @@ export class HttpCaller {
   }
 
   /**
-   * @param {{ job: string, run: string, attempt: number, target: Target, targetKey: string|null, timeoutMs: number }} call
+   * @param {{ job: string, run: string, attempt: number, target: Target, targetKey: string|null, timeoutMs: number, signal?: AbortSignal }} call
+   *   `signal`: an operator's cancel; aborting it destroys the request and rejects with code `CANCELLED`.
    * @returns {Promise<CallResult>} 2xx outcome; rejects with {@link CallError} otherwise.
    */
-  async call({ job, run, attempt, target, targetKey, timeoutMs }) {
+  async call({ job, run, attempt, target, targetKey, timeoutMs, signal }) {
     /** @type {import('@atc-web/atc-service-core/http').VettedTarget} */
     let vetted;
     try {
@@ -62,7 +63,7 @@ export class HttpCaller {
       ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
       ...(hasBody ? { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(body)) } : { 'content-length': '0' }),
     };
-    return CoreHttpCaller.send(vetted, target.method, headers, body, timeoutMs);
+    return CoreHttpCaller.send(vetted, target.method, headers, body, timeoutMs, 'target', { signal });
   }
 
   /** Whether a failed call with this status may succeed later. @param {number} status */

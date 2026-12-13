@@ -19,7 +19,9 @@ One event per completed write request, `outcome: "success"` for 2xx, `outcome: "
 | `atc-scheduler.job.update` | `PATCH /v1/jobs/:name` |
 | `atc-scheduler.job.delete` | `DELETE /v1/jobs/:name` |
 | `atc-scheduler.job.run` | `POST /v1/jobs/:name/run` |
-| `atc-scheduler.run.cancel` | `POST /v1/runs/:id/cancel` |
+| `atc-scheduler.run.cancel` | `POST /v1/runs/:id/cancel` (meta `status`: `cancelled`, or `running` when the worker still has to abort) |
+| `atc-scheduler.pause.set` | `POST /v1/pause` (meta `until`) |
+| `atc-scheduler.pause.clear` | `DELETE /v1/pause` |
 
 ## Event shape
 

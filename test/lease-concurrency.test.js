@@ -38,7 +38,7 @@ test('Concurrency: several real connections racing for the same due runs never d
   try {
     const { path, db, jobs, runs } = tempDb(dir);
     const now = Date.now();
-    jobs.insert({ name: 'a', description: '', tags: '[]', enabled: 1, schedule: '{}', target: '{}', target_key: null, timeout_ms: 1000, retry: '{}', next_run_at: null, last_run_at: null, last_status: null, created_by: 'test', created_at: now, updated_at: now });
+    jobs.insert({ name: 'a', description: '', tags: '[]', enabled: 1, schedule: '{}', target: '{}', target_key: null, timeout_ms: 1000, retry: '{}', next_run_at: null, last_run_at: null, last_status: null, created_by: 'test', created_at: now, updated_at: now, misfire: 'fire_now', overlap: 'skip', max_concurrency: 64, min_interval_sec: 0, jitter_sec: 0, next_base_at: null, disable_after_failures: 0, consecutive_failures: 0, disabled_reason: null });
     const N_RUNS = 12;
     for (let i = 0; i < N_RUNS; i++) runs.insert({ jobName: 'a', trigger: 'manual', status: 'pending', scheduledFor: now, maxAttempts: 3, nextAttemptAt: now }, now);
     db.close();
@@ -64,7 +64,7 @@ test('Concurrency: a reclaim from one connection fences out a finish() from anot
   try {
     const { path, db, jobs, runs } = tempDb(dir);
     const now = Date.now();
-    jobs.insert({ name: 'a', description: '', tags: '[]', enabled: 1, schedule: '{}', target: '{}', target_key: null, timeout_ms: 1000, retry: '{}', next_run_at: null, last_run_at: null, last_status: null, created_by: 'test', created_at: now, updated_at: now });
+    jobs.insert({ name: 'a', description: '', tags: '[]', enabled: 1, schedule: '{}', target: '{}', target_key: null, timeout_ms: 1000, retry: '{}', next_run_at: null, last_run_at: null, last_status: null, created_by: 'test', created_at: now, updated_at: now, misfire: 'fire_now', overlap: 'skip', max_concurrency: 64, min_interval_sec: 0, jitter_sec: 0, next_base_at: null, disable_after_failures: 0, consecutive_failures: 0, disabled_reason: null });
     const inserted = runs.insert({ jobName: 'a', trigger: 'manual', status: 'pending', scheduledFor: now, maxAttempts: 3, nextAttemptAt: now }, now);
     const [claimed] = runs.claim(now, 1, 1_000); // 1s lease
     const staleToken = /** @type {string} */ (claimed.owner_token);

@@ -5,7 +5,7 @@ import { FLAGS_TOKEN, testEnv } from './helpers.js';
 
 test('Config: defaults, key roles, target keys', () => {
   const c = Config.fromEnv(testEnv());
-  assert.deepEqual(c.apiKeys.map((k) => [k.id, k.role]), [['console', 'readwrite'], ['dashboard', 'read'], ['deployer', 'write']]);
+  assert.deepEqual(c.apiKeys.map((k) => [k.id, k.role]), [['console', 'admin'], ['dashboard', 'read'], ['deployer', 'write'], ['ops', 'readwrite']]);
   assert.deepEqual([...c.targetKeys], [['flags', FLAGS_TOKEN]]);
   assert.equal(c.defaultTimezone, 'UTC');
   assert.equal(c.workerConcurrency, 8);

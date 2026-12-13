@@ -17,8 +17,9 @@ export class ApiKeyAuth {
 
   /**
    * Route-level guard on role, registered as `preValidation` so a key without the role gets 403 before
-   * the body is validated. Core `GRANTS`: `admin` and `readwrite` satisfy both `read` and `write`.
-   * @param {'read'|'write'} need
+   * the body is validated. Core `GRANTS`: `admin` and `readwrite` satisfy both `read` and `write`;
+   * only `admin` satisfies `admin` (the pause-all switch).
+   * @param {'read'|'write'|'admin'} need
    */
   static require(need) {
     return CoreApiKeyAuth.require(need, {

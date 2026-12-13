@@ -16,18 +16,22 @@ scurl $SCHED/metrics
 ```
 scheduler_jobs{state="enabled"} 10
 scheduler_jobs{state="disabled"} 2
+scheduler_jobs{state="auto_disabled"} 1
 scheduler_runs{status="succeeded"} 4210
 scheduler_runs{status="failed"} 17
 scheduler_runs_finished_total{status="succeeded"} 288
 scheduler_runs_finished_total{status="failed"} 2
 scheduler_runs_finished_total{status="skipped"} 0
+scheduler_runs_finished_total{status="cancelled"} 1
+scheduler_jobs_auto_disabled_total 1
+scheduler_paused 0
 scheduler_attempts_retried_total 5
 scheduler_in_flight 1
 scheduler_next_due_seconds 3120
 scheduler_process_uptime_seconds 86400
 ```
 
-Alert on `scheduler_next_due_seconds` staying negative (the worker is not firing) and on `scheduler_runs_finished_total{status="failed"}` increasing.
+Alert on `scheduler_next_due_seconds` staying negative (the worker is not firing) and on `scheduler_runs_finished_total{status="failed"}` increasing. `scheduler_jobs{state="auto_disabled"}` above 0 means a job switched itself off after consecutive failures and waits for someone to enable it again; `scheduler_paused 1` for longer than the maintenance window means someone forgot `DELETE /v1/pause`.
 
 ## Environment
 

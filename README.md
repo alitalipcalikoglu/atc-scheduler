@@ -1,6 +1,6 @@
 # atc-scheduler
 
-Cron and one-shot jobs that call HTTP endpoints: timezone-aware schedules, signed requests, bearer tokens by name, retries with exponential backoff, one active run per job, full run history. HTTP only; the worker runs inside the same process.
+Cron and one-shot jobs that call HTTP endpoints: timezone-aware schedules, signed requests, bearer tokens by name, retries with exponential backoff, per-job firing policies (misfire, overlap, concurrency, spacing, jitter, auto-disable), in-flight cancel, a service-wide pause, full run history. HTTP only; the worker runs inside the same process.
 
 Runtime dependencies: `fastify`, `@fastify/rate-limit`. Storage is SQLite via `node:sqlite` (built into Node 22.13+). The folder is self-contained: copy it to any host with Node 22 and run.
 
@@ -37,11 +37,13 @@ npm run typecheck
 ## Model
 
 - **A job** has a `name`, a `schedule` (`{ cron, timezone }` or `{ at }`), a `target` (`url`, `method`, custom `X-*` headers, JSON `body`), an optional `targetKey` (bearer token by name from `TARGET_KEYS`), `timeoutMs`, a `retry` policy, tags and an `enabled` bit. The job stores its next firing; pausing clears it, resuming recomputes it from now.
-- **A run** is one firing, through all its attempts: `pending` → `running` → `succeeded` / `failed`, or `retrying` between attempts. Overlap is refused: a firing while the previous run is active is recorded as `skipped`. Manual triggers create runs the same way.
+- **A run** is one firing, through all its attempts: `pending` → `running` → `succeeded` / `failed` / `cancelled`, or `retrying` between attempts. Manual triggers create runs the same way.
+- **Firing policies**, per job: `overlap` says what a firing does while the previous run is still active (`skip`, the default, records a `skipped` run; `queue` queues behind it; `replace` cancels the active run and queues); `maxConcurrency` (default 1) caps how many runs of the job execute at once across every worker process; `minIntervalSec` keeps a minimum spacing between scheduled firings; `jitterSec` (≤ 300) adds a random delay to each firing so jobs sharing a cron line do not hit their targets together (the schedule advances from the undelayed instant); `misfire` says what a firing does when it is more than `MISFIRE_THRESHOLD_MS` late because the worker was down or paused (`fire_now`, the default, fires once; `skip` records a `skipped` run; `catch_up` queues one run per missed occurrence up to `MAX_CATCH_UP`); `disableAfterFailures` disables the job after that many `failed` runs in a row (`disabledReason: failures`; default `DEFAULT_DISABLE_AFTER_FAILURES`, 0 = never). See [examples/firing-policies.md](examples/firing-policies.md).
+- **Cancel** ends a queued or retrying run at once; a running run is asked to stop and its worker aborts the HTTP call (`cancelled`, never retried). **Pause-all** (`POST /v1/pause`, admin) stops every firing and claim in every process until resumed, with an optional `until`; late jobs follow their misfire policy on resume.
 - **Every call** carries `X-Scheduler-Job`, `X-Scheduler-Run`, `X-Scheduler-Attempt`, `X-Scheduler-Timestamp` and `X-Scheduler-Signature` (`t=<unix>,v2=HMAC-SHA256(SIGNING_SECRET, "<t>.<METHOD>\n<path?query>\n<body>")`, so a captured signature is bound to one route). Only `2xx` is success; redirects are not followed.
-- **Retries**: `5xx`, `408`, `425`, `429`, timeouts, connection and DNS errors retry with `backoffSec × 2^(n-1)` (capped) plus up to 20 % jitter so a burst of failures does not retry in one burst; other `4xx`, `3xx` and blocked targets fail at once. Attempts interrupted by a restart are retried; a run whose outcome could not be recorded (database busy) keeps its lease and is reclaimed as `lease expired`. One job's firing error never stops the other due jobs of that pass.
+- **Retries**: `5xx`, `408`, `425`, `429`, timeouts, connection and DNS errors retry with `backoffSec × 2^(n-1)` (capped) spread by ±20 % jitter so a burst of failures does not retry in one burst; other `4xx`, `3xx` and blocked targets fail at once. Attempts interrupted by a restart are retried; a run whose outcome could not be recorded (database busy) keeps its lease and is reclaimed as `lease expired`. One job's firing error never stops the other due jobs of that pass.
 - **Outbound safety**: `https://` only unless `TARGET_ALLOW_HTTP`; hosts allowlisted with `TARGET_ALLOWED_HOSTS`; private and loopback addresses blocked unless `TARGET_ALLOW_PRIVATE` (which requires the allowlist); the resolved address is pinned for the connection.
-- **Missed firings** while the process was down collapse into one catch-up run at start; the run's `scheduledFor` shows the slot.
+- **Missed firings** while the process was down or paused are one misfire per job, handled by its `misfire` policy (by default one run for the first missed slot); the run's `scheduledFor` shows the slot.
 
 ## Boundaries
 
@@ -58,20 +60,21 @@ Errors are JSON: `{ "error": { "code", "message", "details?" } }`.
 | Method | Path | Role | Purpose |
 |---|---|---|---|
 | GET | `/health`, `/ready`, `/v1/info` | none | Liveness; readiness (database, cached 10 s) with worker state; service identity (version, API version, capabilities, schema version, service-core version). |
-| POST | `/v1/jobs` | write | `{ name, schedule, target, targetKey?, timeoutMs?, retry?, enabled?, description?, tags? }` → `201 { job }`. |
+| POST | `/v1/jobs` | write | `{ name, schedule, target, targetKey?, timeoutMs?, retry?, enabled?, description?, tags?, misfire?, overlap?, maxConcurrency?, minIntervalSec?, jitterSec?, disableAfterFailures? }` → `201 { job }`. |
 | GET | `/v1/jobs` | read | Sorted by name; `q`, `tag`, `enabled`, `limit` ≤ 200, `cursor`. |
 | GET / PATCH / DELETE | `/v1/jobs/:name` | read / write / write | Read; partial update (any field but `name`); delete with its runs. |
-| POST | `/v1/jobs/:name/run` | write | Queue a run now → `202 { run }`; `409 RUN_ACTIVE` while one is active. |
+| POST | `/v1/jobs/:name/run` | write | Queue a run now → `202 { run }`; under `overlap: skip`, `409 RUN_ACTIVE` while one is active. |
 | GET | `/v1/jobs/:name/runs` | read | That job's runs, newest first (`status`, `limit`, `before`). |
 | GET | `/v1/runs` | read | All runs (`job`, `status`, `limit`, `before`). |
 | GET | `/v1/runs/:id` | read | One run with every attempt. |
-| POST | `/v1/runs/:id/cancel` | write | Cancel a `pending` or `retrying` run. |
+| POST | `/v1/runs/:id/cancel` | write | Cancel a `pending` or `retrying` run at once; ask a `running` one to stop (`cancelRequested`, the worker aborts the call). |
+| GET / POST / DELETE | `/v1/pause` | read / admin / admin | Pause-all state; set it (`{ until? }`); lift it. |
 | GET | `/v1/schedule/preview` | read | `cron`, `timezone?`, `count?` → next firings. |
 | GET | `/v1/target-keys`, `/v1/timezones` | read | Configured token names (never values); IANA timezone list. |
-| GET | `/v1/stats` | read | Job counts, runs by status (all time and 24 h), top failures, worker state. |
+| GET | `/v1/stats` | read | Pause flag, job counts (incl. auto-disabled), runs by status (all time and 24 h), top failures, worker state. |
 | GET | `/metrics` | read | Prometheus text. |
 
-Error codes: `VALIDATION_FAILED`, `INVALID_SCHEDULE`, `INVALID_TARGET`, `UNKNOWN_TARGET_KEY` (400); `UNAUTHORIZED` (401); `FORBIDDEN` (403); `JOB_NOT_FOUND`, `RUN_NOT_FOUND`, `NOT_FOUND` (404); `JOB_EXISTS`, `RUN_ACTIVE`, `RUN_NOT_CANCELLABLE`, `IDEMPOTENCY_MISMATCH`, `IDEMPOTENCY_IN_PROGRESS` (409); `BODY_TOO_LARGE` (413); `RATE_LIMITED` (429). Full contract: [openapi.yaml](openapi.yaml).
+Error codes: `VALIDATION_FAILED`, `INVALID_SCHEDULE`, `INVALID_TARGET`, `INVALID_POLICY`, `INVALID_PAUSE`, `UNKNOWN_TARGET_KEY` (400); `UNAUTHORIZED` (401); `FORBIDDEN` (403); `JOB_NOT_FOUND`, `RUN_NOT_FOUND`, `NOT_FOUND` (404); `JOB_EXISTS`, `RUN_ACTIVE`, `RUN_NOT_CANCELLABLE`, `IDEMPOTENCY_MISMATCH`, `IDEMPOTENCY_IN_PROGRESS` (409); `BODY_TOO_LARGE` (413); `RATE_LIMITED` (429). Full contract: [openapi.yaml](openapi.yaml).
 
 ### A job in one request
 
@@ -96,9 +99,13 @@ Scenario walkthroughs for every feature live in [examples/](examples/README.md),
 
 All settings come from environment variables and are validated at startup. See [.env.example](.env.example). Required: `SCHEDULER_API_KEYS`, `SIGNING_SECRET`.
 
+Firing policies: `MISFIRE_THRESHOLD_MS` (default `60000`) is how late a firing may be before it counts as a misfire; `MAX_CATCH_UP` (default `10`) caps the runs one `catch_up` misfire queues; `DEFAULT_DISABLE_AFTER_FAILURES` (default `0`, off) is the `disableAfterFailures` of jobs that do not set one. The pause switch needs a key with the `admin` role.
+
 Shutdown budget: `AUDIT_DRAIN_MS` (default `5000`, at most `60000`; `30s` and the other duration forms are accepted) is how long the audit backlog may keep being delivered after the worker has drained. The force-exit budget is `MAX_TIMEOUT_MS` + `AUDIT_DRAIN_MS` + 10 000 (75 000 ms by default); PM2's `kill_timeout` in `ecosystem.config.cjs` is 690 000 ms, the largest value the validated ranges allow plus headroom. See [docs/READINESS.md](docs/READINESS.md).
 
 ## Breaking changes
+
+- **1.38: retry jitter is two-sided and the console key needs `admin`.** Retry delays are now spread by ±20 % around `backoffSec × 2^(n-1)` instead of 0..+20 % on top of it, so the first retry of a 30 s policy lands between 24 s and 36 s. The pause-all switch (`POST`/`DELETE /v1/pause`) is the first `admin`-only route; give the console's key the `admin` role (atc-stack does so on `npm run setup`). Jobs created before 1.38 keep today's behaviour through the policy defaults (`misfire: fire_now`, `overlap: skip`, `maxConcurrency: 1`, no spacing, no jitter, no auto-disable).
 
 - **1.34: signatures bind method and path.** `X-Scheduler-Signature` tags are now `v2 = HMAC-SHA256(SIGNING_SECRET, "<t>.<METHOD>\n<path?query>\n<body>")` instead of `v1` over the body alone, so a signature captured on one route cannot be replayed against another route of the same receiver within the 300 s window. Receivers that verify must include the method (upper case) and the request path with its query string, see [examples/receiving-calls.md](examples/receiving-calls.md); a receiver still checking `v1` rejects every call until it is updated. `SIGNING_SECRET` itself is unchanged.
 
@@ -122,12 +129,12 @@ Class-based; dependencies are injected through constructors, `src/application.js
 | `Application` | `src/application.js` | Wiring, startup, graceful shutdown |
 | `Config` | `src/config.js` | Validated environment, key roles, target keys |
 | `Database` | `src/db.js` | SQLite connection, migrations, transactions |
-| `JobStore`, `RunStore` | `src/store/` | Jobs with next-run pointers; run queue and history |
+| `JobStore`, `RunStore`, `StateStore` | `src/store/` | Jobs with next-run pointers and failure counts; run queue, history, cancel requests and the per-job concurrency cap; the pause-all state |
 | `CronExpression`, `WallClock` | `src/domain/cron.js` | Cron parsing and timezone-aware next-firing search |
 | `ScheduleRule` | `src/domain/schedule.js` | Cron or one-shot normalisation |
-| `JobService`, `SchedulerError` | `src/domain/` | Validation, lifecycle, firing, overlap, cancel, preview |
+| `JobService`, `SchedulerError` | `src/domain/` | Validation, lifecycle, firing with misfire/overlap/spacing/jitter, cancel, pause, preview |
 | `NetGuard`, `Signer`, `HttpCaller` | `src/net/` | SSRF guard, HMAC signatures, the outbound call |
-| `Worker` | `src/worker.js` | Firing loop, concurrency, retries, recovery, retention |
+| `Worker` | `src/worker.js` | Firing loop, concurrency, retries, in-flight abort, auto-disable, recovery, retention |
 | `SchedulerApi`, `ApiKeyAuth`, `Schemas`, `Views` | `src/http/` | Fastify routes, roles, shapes |
 
 ## Out of scope by design
@@ -140,7 +147,7 @@ Class-based; dependencies are injected through constructors, `src/application.js
 
 ## Events
 
-With `WEBHOOK_OUT_URL` set, a run that ends `failed` (retries used up, or a permanent error) publishes `ops.scheduler.job_failed`. Best effort; see [examples/events.md](examples/events.md).
+With `WEBHOOK_OUT_URL` set, a run that ends `failed` (retries used up, or a permanent error) publishes `ops.scheduler.job_failed`, and a job that disables itself after consecutive failures publishes `ops.scheduler.job_auto_disabled`. Best effort; see [examples/events.md](examples/events.md).
 
 ## Audit events
 

@@ -19,7 +19,17 @@ import { ScheduleRule } from './schedule.js';
  * @property {string|null} [targetKey]
  * @property {number} [timeoutMs]
  * @property {Partial<RetryPolicy>} [retry]
+ * @property {MisfirePolicy} [misfire]
+ * @property {OverlapPolicy} [overlap]
+ * @property {number} [maxConcurrency]
+ * @property {number} [minIntervalSec]
+ * @property {number} [jitterSec]
+ * @property {number} [disableAfterFailures]
  */
+
+/** @typedef {import('../types.js').MisfirePolicy} MisfirePolicy */
+/** @typedef {import('../types.js').OverlapPolicy} OverlapPolicy */
+/** @typedef {import('../types.js').PauseState} PauseState */
 
 /**
  * Job lifecycle and validation. Firing (turning a due job into a run) also lives here so the
@@ -30,22 +40,32 @@ export class JobService {
   static MAX_HEADERS = 10;
   static DEFAULT_RETRY = /** @type {RetryPolicy} */ ({ max: 3, backoffSec: 30 });
   static DUE_BATCH = 200;
+  static MISFIRE = /** @type {readonly MisfirePolicy[]} */ (['fire_now', 'skip', 'catch_up']);
+  static OVERLAP = /** @type {readonly OverlapPolicy[]} */ (['skip', 'queue', 'replace']);
+  static MAX_CONCURRENCY = 64;
+  static MAX_JITTER_SEC = 300;
+  static MAX_MIN_INTERVAL_SEC = 86_400 * 7;
+  static MAX_PAUSE_MS = 30 * 86_400_000;
 
   /**
    * @param {object} deps
    * @param {import('../db.js').Database} deps.db
    * @param {import('../store/job-store.js').JobStore} deps.jobs
    * @param {import('../store/run-store.js').RunStore} deps.runs
+   * @param {import('../store/state-store.js').StateStore} deps.state
    * @param {import('@atc-web/atc-service-core/http').NetGuard} deps.guard
    * @param {ScheduleRule} deps.schedule
-   * @param {{ targetKeys: Map<string, string>, defaultTimeoutMs: number, maxTimeoutMs: number, maxRetries: number, maxBackoffSec: number, maxBodyBytes: number }} deps.options
+   * @param {{ targetKeys: Map<string, string>, defaultTimeoutMs: number, maxTimeoutMs: number, maxRetries: number, maxBackoffSec: number, maxBodyBytes: number, misfireThresholdMs: number, maxCatchUp: number, defaultDisableAfterFailures: number }} deps.options
    * @param {() => number} [deps.now]
+   * @param {() => number} [deps.random] Draw in [0, 1) for firing jitter; injected so tests stay deterministic.
    */
-  constructor({ db, jobs, runs, guard, schedule, options, now = Date.now }) {
+  constructor({ db, jobs, runs, state, guard, schedule, options, now = Date.now, random = Math.random }) {
     this.now = now;
+    this.random = random;
     this.db = db;
     this.jobs = jobs;
     this.runs = runs;
+    this.state = state;
     this.guard = guard;
     this.schedule = schedule;
     this.options = options;
@@ -60,6 +80,8 @@ export class JobService {
     if (this.jobs.get(input.name)) throw new SchedulerError('JOB_EXISTS', `job "${input.name}" already exists`);
     const schedule = this.schedule.normalize(input.schedule, now);
     const enabled = input.enabled !== false;
+    const jitterSec = JobService.#bounded('jitterSec', input.jitterSec, 0, 0, JobService.MAX_JITTER_SEC);
+    const next = enabled ? this.#nextFiring(schedule, now, null, 0, jitterSec) : { at: null, base: null };
     /** @type {JobRow} */
     const row = {
       name: input.name,
@@ -71,12 +93,21 @@ export class JobService {
       target_key: this.#targetKey(input.targetKey),
       timeout_ms: this.#timeout(input.timeoutMs),
       retry: JSON.stringify(this.#retry(input.retry)),
-      next_run_at: enabled ? ScheduleRule.next(schedule, now) : null,
+      next_run_at: next.at,
+      next_base_at: next.base,
       last_run_at: null,
       last_status: null,
       created_by: actor,
       created_at: now,
       updated_at: now,
+      misfire: JobService.#oneOf('misfire', input.misfire, JobService.MISFIRE, 'fire_now'),
+      overlap: JobService.#oneOf('overlap', input.overlap, JobService.OVERLAP, 'skip'),
+      max_concurrency: JobService.#bounded('maxConcurrency', input.maxConcurrency, 1, 1, JobService.MAX_CONCURRENCY),
+      min_interval_sec: JobService.#bounded('minIntervalSec', input.minIntervalSec, 0, 0, JobService.MAX_MIN_INTERVAL_SEC),
+      jitter_sec: jitterSec,
+      disable_after_failures: JobService.#bounded('disableAfterFailures', input.disableAfterFailures, this.options.defaultDisableAfterFailures, 0, 1_000),
+      consecutive_failures: 0,
+      disabled_reason: null,
     };
     return this.jobs.insert(row);
   }
@@ -97,8 +128,9 @@ export class JobService {
   }
 
   /**
-   * Partial update. Changing the schedule or enabling recomputes the next firing; a paused job
-   * keeps no next firing.
+   * Partial update. Changing the schedule, the spacing or the jitter, or enabling, recomputes the
+   * next firing; a disabled job keeps no next firing. Enabling a job that disabled itself clears
+   * `disabledReason` and the failure count.
    * @param {string} name
    * @param {Partial<Omit<JobInput, 'name'>>} patch
    * @param {number} [now]
@@ -107,10 +139,14 @@ export class JobService {
     const row = this.jobs.require(name);
     /** @type {Schedule} */
     let schedule = JSON.parse(row.schedule);
-    let scheduleChanged = false;
-    if (patch.schedule !== undefined) { schedule = this.schedule.normalize(patch.schedule, now); scheduleChanged = true; }
+    let firingChanged = false;
+    if (patch.schedule !== undefined) { schedule = this.schedule.normalize(patch.schedule, now); firingChanged = true; }
+    const jitterSec = patch.jitterSec === undefined ? Number(row.jitter_sec) : JobService.#bounded('jitterSec', patch.jitterSec, 0, 0, JobService.MAX_JITTER_SEC);
+    const minIntervalSec = patch.minIntervalSec === undefined ? Number(row.min_interval_sec) : JobService.#bounded('minIntervalSec', patch.minIntervalSec, 0, 0, JobService.MAX_MIN_INTERVAL_SEC);
+    if (jitterSec !== Number(row.jitter_sec) || minIntervalSec !== Number(row.min_interval_sec)) firingChanged = true;
     const enabled = patch.enabled ?? row.enabled === 1;
-    const next = !enabled ? null : scheduleChanged || row.enabled === 0 ? ScheduleRule.next(schedule, now) : row.next_run_at;
+    const enabling = enabled && row.enabled === 0;
+    const next = !enabled ? { at: null, base: null } : firingChanged || enabling ? this.#nextFiring(schedule, now, null, 0, jitterSec) : { at: row.next_run_at, base: row.next_base_at };
     return this.jobs.update({
       ...row,
       description: patch.description ?? row.description,
@@ -121,8 +157,17 @@ export class JobService {
       target_key: patch.targetKey === undefined ? row.target_key : this.#targetKey(patch.targetKey),
       timeout_ms: patch.timeoutMs === undefined ? row.timeout_ms : this.#timeout(patch.timeoutMs),
       retry: patch.retry === undefined ? row.retry : JSON.stringify(this.#retry(patch.retry)),
-      next_run_at: next,
+      next_run_at: next.at,
+      next_base_at: next.base,
       updated_at: now,
+      misfire: patch.misfire === undefined ? row.misfire : JobService.#oneOf('misfire', patch.misfire, JobService.MISFIRE, 'fire_now'),
+      overlap: patch.overlap === undefined ? row.overlap : JobService.#oneOf('overlap', patch.overlap, JobService.OVERLAP, 'skip'),
+      max_concurrency: patch.maxConcurrency === undefined ? row.max_concurrency : JobService.#bounded('maxConcurrency', patch.maxConcurrency, 1, 1, JobService.MAX_CONCURRENCY),
+      min_interval_sec: minIntervalSec,
+      jitter_sec: jitterSec,
+      disable_after_failures: patch.disableAfterFailures === undefined ? row.disable_after_failures : JobService.#bounded('disableAfterFailures', patch.disableAfterFailures, 0, 0, 1_000),
+      consecutive_failures: enabling ? 0 : row.consecutive_failures,
+      disabled_reason: enabled ? null : row.disabled_reason,
     });
   }
 
@@ -132,44 +177,109 @@ export class JobService {
   }
 
   /**
-   * Queue a run now, regardless of the schedule or the enabled bit. Refused while a run is active.
+   * Queue a run now, regardless of the schedule, the enabled bit or the pause. The job's overlap
+   * policy applies: `skip` refuses while a run is active (`409 RUN_ACTIVE`), `queue` queues behind
+   * it, `replace` cancels it first.
    * @param {string} name
    * @param {number} [now]
    */
   trigger(name, now = this.now()) {
     const job = this.jobs.require(name);
     return this.db.transaction(() => {
-      if (this.runs.hasActive(name)) throw new SchedulerError('RUN_ACTIVE', `job "${name}" already has a queued or running run`);
-      return this.runs.insert({ jobName: name, trigger: 'manual', status: 'pending', scheduledFor: now, maxAttempts: JobService.maxAttempts(job), nextAttemptAt: now }, now);
-    });
-  }
-
-  /**
-   * Turn one due job into a run and advance its pointer. Overlap is refused: when the previous run
-   * is still active the firing is recorded as `skipped`. Returns null when the job was changed
-   * between being read and being fired (paused, deleted, rescheduled or already fired).
-   * @param {JobRow} job
-   * @param {number} now
-   */
-  fire(job, now) {
-    return this.db.transaction(() => {
-      const fresh = this.jobs.get(job.name);
-      if (!fresh || fresh.enabled !== 1 || fresh.next_run_at !== job.next_run_at) return null;
-      const scheduledFor = /** @type {number} */ (job.next_run_at);
-      const active = this.runs.hasActive(job.name);
-      const run = this.runs.insert({
-        jobName: job.name, trigger: 'schedule', status: active ? 'skipped' : 'pending', scheduledFor, maxAttempts: JobService.maxAttempts(job),
-        nextAttemptAt: active ? null : now, error: active ? 'previous run still active' : null,
-      }, now);
-      this.jobs.setNext(job.name, ScheduleRule.next(JSON.parse(job.schedule), now));
-      if (active) this.jobs.recordOutcome(job.name, now, 'skipped');
+      const run = this.#enqueue(job, 'manual', now, now);
+      if (run.status === 'skipped') throw new SchedulerError('RUN_ACTIVE', `job "${name}" already has a queued or running run`);
       return run;
     });
   }
 
   /**
-   * Fire every job whose next run has passed. Missed firings while the process was down collapse
-   * into one, because the pointer only ever holds the next instant.
+   * Turn one due job into runs and advance its pointer. Returns an empty list when the job was
+   * changed between being read and being fired (disabled, deleted, rescheduled or already fired).
+   *
+   * A firing more than `MISFIRE_THRESHOLD_MS` past its time (the worker was down or paused) is a
+   * misfire and follows the job's `misfire` policy: `fire_now` fires once now, `skip` records one
+   * `skipped` run and moves on, `catch_up` queues one run per missed occurrence up to `MAX_CATCH_UP`
+   * (the rest are dropped and counted in the first run's error text). Catch-up runs always queue:
+   * they are the backlog, and `maxConcurrency` paces them. Every other firing follows the `overlap`
+   * policy: `skip` records a `skipped` run while the previous one is active, `queue` queues behind
+   * it, `replace` cancels queued runs and asks the running one to stop, then queues.
+   * @param {JobRow} job
+   * @param {number} now
+   * @returns {RunRow[]}
+   */
+  fire(job, now) {
+    return this.db.transaction(() => {
+      const fresh = this.jobs.get(job.name);
+      if (!fresh || fresh.enabled !== 1 || fresh.next_run_at !== job.next_run_at) return [];
+      /** @type {Schedule} */
+      const schedule = JSON.parse(job.schedule);
+      const scheduledFor = Number(job.next_run_at);
+      const base = job.next_base_at === null ? scheduledFor : Number(job.next_base_at);
+      const late = now - scheduledFor > this.options.misfireThresholdMs;
+      /** @type {RunRow[]} */
+      const runs = [];
+      let lastBase = base;
+      if (late && job.misfire === 'skip') {
+        runs.push(this.#record(job, 'schedule', scheduledFor, `misfire: skipped, ${Math.round((now - scheduledFor) / 1000)} s late`, now));
+      } else if (late && job.misfire === 'catch_up') {
+        /** @type {number[]} */
+        const missed = [];
+        for (let t = /** @type {number|null} */ (base); t !== null && t <= now; t = ScheduleRule.next(schedule, t)) missed.push(t);
+        const kept = missed.slice(0, this.options.maxCatchUp);
+        const dropped = missed.length - kept.length;
+        kept.forEach((t, i) => runs.push(this.#queue(job, 'schedule', t, now, dropped && i === 0 ? `misfire: ${missed.length} occurrences missed, ${dropped} dropped beyond MAX_CATCH_UP` : null)));
+        lastBase = kept[kept.length - 1];
+      } else {
+        runs.push(this.#enqueue(job, 'schedule', scheduledFor, now));
+      }
+      const next = this.#nextFiring(schedule, now, lastBase, Number(job.min_interval_sec), Number(job.jitter_sec));
+      this.jobs.setNext(job.name, next.at, next.base);
+      return runs;
+    });
+  }
+
+  /**
+   * One firing under the job's overlap policy.
+   * @param {JobRow} job @param {'schedule'|'manual'} trigger @param {number} scheduledFor @param {number} now
+   */
+  #enqueue(job, trigger, scheduledFor, now) {
+    if (job.overlap === 'replace') {
+      const { cancelled, aborting } = this.runs.replaceActive(job.name, 'replaced by a newer firing', now);
+      return this.#queue(job, trigger, scheduledFor, now, cancelled || aborting ? `replaced ${cancelled} queued and ${aborting} running run(s)` : null);
+    }
+    if (job.overlap === 'skip' && this.runs.hasActive(job.name)) return this.#record(job, trigger, scheduledFor, 'previous run still active', now);
+    return this.#queue(job, trigger, scheduledFor, now, null);
+  }
+
+  /** @param {JobRow} job @param {'schedule'|'manual'} trigger @param {number} scheduledFor @param {number} now @param {string|null} note */
+  #queue(job, trigger, scheduledFor, now, note) {
+    return this.runs.insert({ jobName: job.name, trigger, status: 'pending', scheduledFor, maxAttempts: JobService.maxAttempts(job), nextAttemptAt: now, error: note }, now);
+  }
+
+  /** A firing that produced no call: recorded as `skipped` with the reason. @param {JobRow} job @param {'schedule'|'manual'} trigger @param {number} scheduledFor @param {string} why @param {number} now */
+  #record(job, trigger, scheduledFor, why, now) {
+    const run = this.runs.insert({ jobName: job.name, trigger, status: 'skipped', scheduledFor, maxAttempts: JobService.maxAttempts(job), nextAttemptAt: null, error: why }, now);
+    this.jobs.recordOutcome(job.name, now, 'skipped');
+    return run;
+  }
+
+  /**
+   * The next firing after `after`: the schedule's own instant, pushed past `lastBase + minIntervalSec`
+   * when the job wants spacing, plus a random delay of up to `jitterSec`. Both instants are returned;
+   * the base is what the following occurrence is computed from.
+   * @param {Schedule} schedule @param {number} after @param {number|null} lastBase @param {number} minIntervalSec @param {number} jitterSec
+   * @returns {{ at: number|null, base: number|null }}
+   */
+  #nextFiring(schedule, after, lastBase, minIntervalSec, jitterSec) {
+    const floor = lastBase === null || minIntervalSec === 0 ? after : Math.max(after, lastBase + minIntervalSec * 1000 - 1);
+    const base = ScheduleRule.next(schedule, floor);
+    if (base === null) return { at: null, base: null };
+    return { at: base + Math.floor(this.random() * jitterSec * 1000), base };
+  }
+
+  /**
+   * Fire every job whose next run has passed. The pointer only ever holds the next instant, so
+   * firings missed while the process was down are one misfire, handled per job (see {@link fire}).
    * @param {number} now
    * @param {(job: JobRow, err: unknown) => void} [onError] Called per job whose firing threw; the
    *   default rethrows (callers without a logger). The worker logs and goes on.
@@ -181,13 +291,55 @@ export class JobService {
     for (const job of due) {
       // One job's failure (a busy database, a corrupt row) must not stop every other due job this pass.
       try {
-        const run = this.fire(job, now);
-        if (run !== null) fired.push(run);
+        fired.push(...this.fire(job, now));
       } catch (err) {
         onError(job, err);
       }
     }
     return fired;
+  }
+
+  // ---- pause-all
+
+  /**
+   * Stop every scheduled firing and every claim until resumed (or until `until`). In-flight calls
+   * finish; manual triggers still queue and wait. On resume, late jobs follow their misfire policy.
+   * @param {{ until?: string }} input @param {string} actor @param {number} [now]
+   * @returns {PauseState}
+   */
+  pause(input, actor, now = this.now()) {
+    /** @type {number|null} */
+    let until = null;
+    if (input.until !== undefined) {
+      until = Date.parse(input.until);
+      if (Number.isNaN(until) || !/(Z|[+-]\d{2}:?\d{2})$/.test(input.until)) throw new SchedulerError('INVALID_PAUSE', 'until must be an ISO 8601 date-time with a UTC designator or offset');
+      if (until <= now) throw new SchedulerError('INVALID_PAUSE', 'until must be in the future');
+      if (until - now > JobService.MAX_PAUSE_MS) throw new SchedulerError('INVALID_PAUSE', 'until may be at most 30 days ahead; pause without until for longer');
+    }
+    /** @type {PauseState} */
+    const state = { at: now, by: actor, until };
+    this.state.set('pause', state);
+    return state;
+  }
+
+  /** Lift the pause. Returns the state that was lifted, or null when nothing was paused. @param {number} [now] */
+  resume(now = this.now()) {
+    const current = this.pauseState(now);
+    this.state.delete('pause');
+    return current;
+  }
+
+  /** The active pause, or null (a pause whose `until` has passed counts as over). @param {number} [now] */
+  pauseState(now = this.now()) {
+    const s = /** @type {PauseState|null} */ (this.state.get('pause'));
+    if (s === null) return null;
+    if (s.until !== null && s.until <= now) { this.state.delete('pause'); return null; }
+    return s;
+  }
+
+  /** @param {number} [now] */
+  isPaused(now = this.now()) {
+    return this.pauseState(now) !== null;
   }
 
   /** @param {number} id */
@@ -198,13 +350,16 @@ export class JobService {
   }
 
   /**
-   * Cancel a queued or retrying run. A running attempt cannot be interrupted.
+   * Cancel a run. Queued and retrying runs end `cancelled` at once; a running one is asked to stop
+   * (`cancelRequested`), and the worker that owns it aborts the HTTP call and records `cancelled`
+   * (in the same process at once, from another process within one heartbeat). Finished runs are refused.
    * @param {number} id
    * @param {number} [now]
    */
   cancelRun(id, now = this.now()) {
     const row = this.run(id);
-    if (!this.runs.cancel(id, 'cancelled by operator', now)) throw new SchedulerError('RUN_NOT_CANCELLABLE', `run ${id} is ${row.status}; only pending and retrying runs can be cancelled`);
+    const done = this.runs.cancel(id, 'cancelled by operator', now) || this.runs.requestCancel(id);
+    if (!done) throw new SchedulerError('RUN_NOT_CANCELLABLE', `run ${id} is ${row.status}; only pending, retrying and running runs can be cancelled`);
     return /** @type {RunRow} */ (this.runs.get(id));
   }
 
@@ -226,8 +381,8 @@ export class JobService {
 
   /**
    * Delay before the retry that follows attempt number `attempt` (1-based): `backoffSec × 2^(n-1)`,
-   * capped, plus up to {@link JITTER} of itself when a `random` draw is given so that many runs failing
-   * together do not retry in one burst.
+   * capped, then spread by ±{@link JITTER} of itself when a `random` draw is given so that many runs
+   * failing together do not retry in one burst (a draw of 0.5 is the exact delay).
    * @param {RetryPolicy} retry
    * @param {number} attempt
    * @param {number} maxBackoffSec
@@ -235,11 +390,29 @@ export class JobService {
    */
   static backoffMs(retry, attempt, maxBackoffSec, random) {
     const base = Math.min(retry.backoffSec * 2 ** (attempt - 1), maxBackoffSec) * 1000;
-    return random === undefined ? base : Math.round(base * (1 + JobService.JITTER * random));
+    return random === undefined ? base : Math.round(base * (1 + JobService.JITTER * (2 * random - 1)));
   }
 
-  /** Fraction of a backoff added at most as jitter. */
+  /** Fraction of a backoff spread as jitter, each way. */
   static JITTER = 0.2;
+
+  /**
+   * @template {string} T
+   * @param {string} field @param {unknown} value @param {readonly T[]} allowed @param {T} fallback
+   * @returns {T}
+   */
+  static #oneOf(field, value, allowed, fallback) {
+    if (value === undefined) return fallback;
+    if (!allowed.includes(/** @type {T} */ (value))) throw new SchedulerError('INVALID_POLICY', `${field} must be one of ${allowed.join(', ')}`);
+    return /** @type {T} */ (value);
+  }
+
+  /** @param {string} field @param {unknown} value @param {number} fallback @param {number} min @param {number} max */
+  static #bounded(field, value, fallback, min, max) {
+    if (value === undefined) return fallback;
+    if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max) throw new SchedulerError('INVALID_POLICY', `${field} must be an integer between ${min} and ${max}`);
+    return value;
+  }
 
   /**
    * @param {JobInput['target']} t

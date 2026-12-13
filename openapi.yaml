@@ -1,11 +1,13 @@
 openapi: 3.1.0
 info:
   title: atc-scheduler
-  version: "1.1.0"
+  version: "1.2.0"
   description: >-
     Cron and one-shot job scheduler: signed HTTP calls to your services, retries with backoff,
-    run history, timezone-aware schedules. Part of the atc-web platform; every route under `/v1`
-    requires a Bearer API key with a `read` or `write` role (`readwrite` satisfies either).
+    run history, timezone-aware schedules, per-job firing policies (misfire, overlap, concurrency,
+    spacing, jitter, auto-disable), in-flight cancel and a service-wide pause. Part of the atc-web
+    platform; every route under `/v1` requires a Bearer API key with a `read` or `write` role
+    (`readwrite` satisfies either); the pause switch needs `admin`.
 
     Role checks run in Fastify `preValidation`, which executes *before* the request body is
     validated against its JSON Schema. A write request sent with a `read`-only (or missing)
@@ -278,9 +280,11 @@ paths:
       operationId: atc-scheduler.jobs.run
       summary: Trigger a job manually
       description: >-
-        Queues a new `pending` run immediately, regardless of the job's schedule or `enabled`
-        bit. Refused with `409 RUN_ACTIVE` when the job already has a `pending`, `running` or
-        `retrying` run — only one run may be in flight per job at a time.
+        Queues a new `pending` run immediately, regardless of the job's schedule, its `enabled`
+        bit or the service-wide pause (the run then waits for the resume). The job's `overlap`
+        policy applies: `skip` refuses with `409 RUN_ACTIVE` while the job has a `pending`,
+        `running` or `retrying` run; `queue` queues behind it; `replace` cancels the queued runs,
+        asks the running one to stop and queues the new run.
       tags: [Jobs]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKeyHeader'
@@ -397,19 +401,21 @@ paths:
   /v1/runs/{id}/cancel:
     post:
       operationId: atc-scheduler.runs.cancel
-      summary: Cancel a queued or retrying run
+      summary: Cancel a run
       description: >-
-        Only `pending` and `retrying` runs can be cancelled. A `running` run (an attempt
-        currently in flight) cannot be interrupted through this or any other HTTP route —
-        cancelling it returns `409 RUN_NOT_CANCELLABLE`, as does cancelling a run already in a
-        terminal state (`succeeded`, `failed`, `skipped`, `cancelled`).
+        A `pending` or `retrying` run ends `cancelled` at once. A `running` run is asked to stop:
+        the answer still shows `status: running` with `cancelRequested: true`, and the worker that
+        owns the run aborts its HTTP call and records `cancelled` with error `cancelled by operator`
+        (in the same process at once, from another process within one `HEARTBEAT_MS`); the run is
+        not retried. A run already in a terminal state (`succeeded`, `failed`, `skipped`,
+        `cancelled`) returns `409 RUN_NOT_CANCELLABLE`.
       tags: [Runs]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKeyHeader'
         - $ref: "#/components/parameters/RunId"
       responses:
         "200":
-          description: The cancelled run.
+          description: The run as it is now (`cancelled`, or still `running` with `cancelRequested` set).
           content:
             application/json:
               schema:
@@ -426,6 +432,92 @@ paths:
           $ref: "#/components/responses/RunNotFound"
         "409":
           $ref: "#/components/responses/RunNotCancellable"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /v1/pause:
+    get:
+      operationId: atc-scheduler.pause.get
+      summary: Pause-all state
+      description: Whether the service-wide pause is set, since when, by which key and until when (`null` = until resumed by hand). `GET /v1/info` carries the same `paused` flag without a key.
+      tags: [Operational]
+      responses:
+        "200":
+          description: The pause state.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PauseState"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+    post:
+      operationId: atc-scheduler.pause.set
+      summary: Pause every scheduled firing (admin)
+      description: >-
+        While paused no job fires and no queued run is claimed, in every worker process sharing
+        the database; calls already in flight finish normally and manual triggers still queue.
+        Optional `until` (ISO 8601 with offset, at most 30 days ahead) lifts the pause by itself;
+        without it the pause lasts until `DELETE /v1/pause`. On resume every job whose firing time
+        passed by more than `MISFIRE_THRESHOLD_MS` follows its own `misfire` policy. Setting the
+        pause again replaces `since`, `by` and `until`. Needs an `admin` key; audited as
+        `atc-scheduler.pause.set`.
+      tags: [Operational]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                until:
+                  type: string
+                  format: date-time
+                  minLength: 20
+                  maxLength: 40
+      responses:
+        "200":
+          description: The pause is set.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PauseState"
+        "400":
+          $ref: "#/components/responses/PauseInvalid"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+    delete:
+      operationId: atc-scheduler.pause.clear
+      summary: Resume (admin)
+      description: Lifts the pause. Idempotent; `lifted` is the state that was in force, or `null` when nothing was paused. Audited as `atc-scheduler.pause.clear`.
+      tags: [Operational]
+      responses:
+        "200":
+          description: Not paused any more.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/PauseState"
+                  - type: object
+                    required: [lifted]
+                    properties:
+                      lifted:
+                        oneOf:
+                          - $ref: "#/components/schemas/PauseState"
+                          - type: "null"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "429":
           $ref: "#/components/responses/RateLimited"
 
@@ -551,7 +643,8 @@ components:
       scheme: bearer
       description: >-
         `Authorization: Bearer <secret>`. Every configured key is compared in constant time; a
-        key carries a role (`read`, `write` or `readwrite`) that gates which routes it may call.
+        key carries a role (`read`, `write`, `readwrite` or `admin`) that gates which routes it
+        may call; `admin` satisfies every route and is the only role for the pause switch.
         Missing or unrecognized key: `401 UNAUTHORIZED` with a `www-authenticate: Bearer` header.
         Recognized key lacking the required role: `403 FORBIDDEN`.
 
@@ -677,9 +770,9 @@ components:
     BadRequest:
       description: >-
         Either a body/query that fails JSON Schema validation (`VALIDATION_FAILED`) or one that
-        passes schema validation but fails a domain rule — `INVALID_SCHEDULE`, `INVALID_TARGET`
-        or `UNKNOWN_TARGET_KEY`. See each schema's description for exactly which rule produced
-        which code.
+        passes schema validation but fails a domain rule — `INVALID_SCHEDULE`, `INVALID_TARGET`,
+        `INVALID_POLICY` or `UNKNOWN_TARGET_KEY`. See each schema's description for exactly which
+        rule produced which code.
       content:
         application/json:
           schema:
@@ -741,7 +834,7 @@ components:
           example:
             error: { code: RUN_NOT_FOUND, message: "run 42 not found" }
     RunActive:
-      description: The job already has a queued, running or retrying run; only one run may be in flight per job.
+      description: The job's `overlap` policy is `skip` and it already has a queued, running or retrying run.
       content:
         application/json:
           schema:
@@ -749,13 +842,21 @@ components:
           example:
             error: { code: RUN_ACTIVE, message: "job \"nightly-export\" already has a queued or running run" }
     RunNotCancellable:
-      description: The run is not `pending` or `retrying` (including a `running` run, which cannot be interrupted).
+      description: The run already ended (`succeeded`, `failed`, `skipped` or `cancelled`).
       content:
         application/json:
           schema:
             $ref: "#/components/schemas/ErrorEnvelope"
           example:
-            error: { code: RUN_NOT_CANCELLABLE, message: "run 42 is running; only pending and retrying runs can be cancelled" }
+            error: { code: RUN_NOT_CANCELLABLE, message: "run 42 is succeeded; only pending, retrying and running runs can be cancelled" }
+    PauseInvalid:
+      description: "`until` is not an ISO 8601 date-time with an offset, is in the past or more than 30 days ahead."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+          example:
+            error: { code: INVALID_PAUSE, message: "until must be in the future" }
 
   schemas:
     ErrorEnvelope:
@@ -771,7 +872,7 @@ components:
               description: >-
                 Stable machine-readable error code: `VALIDATION_FAILED`, `INVALID_SCHEDULE`, `INVALID_TARGET`,
                 `UNKNOWN_TARGET_KEY` (400); `UNAUTHORIZED` (401); `FORBIDDEN` (403); `JOB_NOT_FOUND`, `RUN_NOT_FOUND`,
-                `NOT_FOUND` (unknown route, 404); `JOB_EXISTS`, `RUN_ACTIVE`, `RUN_NOT_CANCELLABLE`, `IDEMPOTENCY_MISMATCH`,
+                `NOT_FOUND` (unknown route, 404); `INVALID_POLICY`, `INVALID_PAUSE` (400); `JOB_EXISTS`, `RUN_ACTIVE`, `RUN_NOT_CANCELLABLE`, `IDEMPOTENCY_MISMATCH`,
                 `IDEMPOTENCY_IN_PROGRESS` (409); `BODY_TOO_LARGE` (413); `RATE_LIMITED` (429).
             message:
               type: string
@@ -817,7 +918,7 @@ components:
 
     InfoResponse:
       type: object
-      required: [service, version, apiVersion, capabilities, schemaVersion, serviceCore]
+      required: [service, version, apiVersion, capabilities, schemaVersion, serviceCore, paused]
       properties:
         service:
           type: string
@@ -832,7 +933,10 @@ components:
           type: array
           items:
             type: string
-          example: [cron-schedule, one-off-schedule, retry-backoff, http-target]
+          example: [cron-schedule, one-off-schedule, retry-backoff, http-target, misfire-policy, overlap-policy, concurrency-limit, jitter, auto-disable, cancel-in-flight, pause-all]
+        paused:
+          type: boolean
+          description: Whether the service-wide pause (`POST /v1/pause`) is set right now.
         schemaVersion:
           type: integer
           description: Database schema version (`PRAGMA user_version`).
@@ -851,9 +955,11 @@ components:
         The full run-status lattice for this service (7 values). `pending` -> `running` ->
         (`retrying` -> `running`)* -> one of `succeeded`/`failed`/`skipped`/`cancelled`.
         `running` is reached and left only by the worker's internal claim loop, never by any
-        HTTP route. `skipped` is recorded when a scheduled firing lands while the previous run
-        for that job is still active. This enum is confirmed distinct from webhook-out's
-        6-value delivery-status enum (which has no `skipped`).
+        HTTP route. `skipped` is recorded when a firing produced no call: the previous run was
+        still active under `overlap: skip`, or a late firing was dropped under `misfire: skip`;
+        `error` says which. `cancelled` is an operator's cancel (queued, retrying or in flight) or
+        a run replaced under `overlap: replace`. This enum is confirmed distinct from
+        webhook-out's 6-value delivery-status enum (which has no `skipped`).
       enum: [pending, running, retrying, succeeded, failed, skipped, cancelled]
 
     Schedule:
@@ -993,6 +1099,69 @@ components:
           description: Defaults to the server's `DEFAULT_TIMEOUT_MS`. Must be between 1000 and the server's `MAX_TIMEOUT_MS`, else `INVALID_TARGET`.
         retry:
           $ref: "#/components/schemas/RetryPolicy"
+        misfire:
+          $ref: "#/components/schemas/MisfirePolicy"
+        overlap:
+          $ref: "#/components/schemas/OverlapPolicy"
+        maxConcurrency:
+          type: integer
+          minimum: 1
+          maximum: 64
+          description: Runs of this job that may execute at once across every worker process (default 1 = one after another). Queued runs beyond it wait for a free slot.
+        minIntervalSec:
+          type: integer
+          minimum: 0
+          maximum: 604800
+          description: Minimum spacing between two scheduled firings in seconds (default 0 = the schedule's own). A schedule occurrence closer than this to the previous firing is skipped over.
+        jitterSec:
+          type: integer
+          minimum: 0
+          maximum: 300
+          description: A random delay of 0..jitterSec seconds added to each scheduled firing so many jobs on the same cron do not hit their targets together (default 0). The schedule advances from the undelayed instant, so there is no drift.
+        disableAfterFailures:
+          type: integer
+          minimum: 0
+          maximum: 1000
+          description: "After this many consecutive `failed` runs the job disables itself (`enabled: false`, `disabledReason: failures`); 0 = never. Defaults to the server's `DEFAULT_DISABLE_AFTER_FAILURES`. A non-integer or out-of-range value is `INVALID_POLICY`."
+
+    MisfirePolicy:
+      type: string
+      enum: [fire_now, skip, catch_up]
+      description: >-
+        What a late firing does — one whose time passed by more than the server's
+        `MISFIRE_THRESHOLD_MS` (the worker was down or the service paused). `fire_now` (default):
+        one run now, for the first missed occurrence. `skip`: a `skipped` run is recorded and the
+        schedule moves on. `catch_up`: one `pending` run per missed occurrence, oldest first, up
+        to the server's `MAX_CATCH_UP` (the rest are dropped and noted in the first run's
+        `error`); catch-up runs always queue, `maxConcurrency` paces them.
+
+    OverlapPolicy:
+      type: string
+      enum: [skip, queue, replace]
+      description: >-
+        What a firing (scheduled or manual) does while the job already has a `pending`,
+        `running` or `retrying` run. `skip` (default): a `skipped` run is recorded (a manual
+        trigger gets `409 RUN_ACTIVE`). `queue`: the run queues behind the active one and starts
+        when `maxConcurrency` allows. `replace`: queued runs are cancelled (`replaced by a newer
+        firing`), the running one is asked to stop (its worker aborts the call and records
+        `cancelled`), and the new run queues.
+
+    PauseState:
+      type: object
+      required: [paused, since, by, until]
+      properties:
+        paused:
+          type: boolean
+        since:
+          type: [string, "null"]
+          format: date-time
+        by:
+          type: [string, "null"]
+          description: The API key id that set the pause.
+        until:
+          type: [string, "null"]
+          format: date-time
+          description: When the pause lifts by itself; `null` while paused by hand, and when not paused.
 
     JobPatch:
       type: object
@@ -1025,6 +1194,30 @@ components:
           maximum: 3600000
         retry:
           $ref: "#/components/schemas/RetryPolicy"
+        misfire:
+          $ref: "#/components/schemas/MisfirePolicy"
+        overlap:
+          $ref: "#/components/schemas/OverlapPolicy"
+        maxConcurrency:
+          type: integer
+          minimum: 1
+          maximum: 64
+          description: Runs of this job that may execute at once across every worker process (default 1 = one after another). Queued runs beyond it wait for a free slot.
+        minIntervalSec:
+          type: integer
+          minimum: 0
+          maximum: 604800
+          description: Minimum spacing between two scheduled firings in seconds (default 0 = the schedule's own). A schedule occurrence closer than this to the previous firing is skipped over.
+        jitterSec:
+          type: integer
+          minimum: 0
+          maximum: 300
+          description: A random delay of 0..jitterSec seconds added to each scheduled firing so many jobs on the same cron do not hit their targets together (default 0). The schedule advances from the undelayed instant, so there is no drift.
+        disableAfterFailures:
+          type: integer
+          minimum: 0
+          maximum: 1000
+          description: "After this many consecutive `failed` runs the job disables itself (`enabled: false`, `disabledReason: failures`); 0 = never. Defaults to the server's `DEFAULT_DISABLE_AFTER_FAILURES`. A non-integer or out-of-range value is `INVALID_POLICY`."
 
     Job:
       type: object
@@ -1038,6 +1231,14 @@ components:
         - targetKey
         - timeoutMs
         - retry
+        - misfire
+        - overlap
+        - maxConcurrency
+        - minIntervalSec
+        - jitterSec
+        - disableAfterFailures
+        - consecutiveFailures
+        - disabledReason
         - nextRunAt
         - lastRunAt
         - lastStatus
@@ -1065,10 +1266,29 @@ components:
           type: integer
         retry:
           $ref: "#/components/schemas/RetryPolicy"
+        misfire:
+          $ref: "#/components/schemas/MisfirePolicy"
+        overlap:
+          $ref: "#/components/schemas/OverlapPolicy"
+        maxConcurrency:
+          type: integer
+        minIntervalSec:
+          type: integer
+        jitterSec:
+          type: integer
+        disableAfterFailures:
+          type: integer
+        consecutiveFailures:
+          type: integer
+          description: "`failed` runs in a row since the last success; reset by a success or by enabling the job again."
+        disabledReason:
+          type: [string, "null"]
+          enum: [failures, null]
+          description: "`failures` when the job disabled itself after `disableAfterFailures` consecutive failures; `null` otherwise (also for a job disabled by hand). Cleared when the job is enabled again."
         nextRunAt:
           type: [string, "null"]
           format: date-time
-          description: "`null` when the job is disabled or, for an `at` schedule, once it has fired."
+          description: "`null` when the job is disabled or, for an `at` schedule, once it has fired. Includes the job's jitter."
         lastRunAt:
           type: [string, "null"]
           format: date-time
@@ -1128,6 +1348,7 @@ components:
         - attempt
         - maxAttempts
         - nextAttemptAt
+        - cancelRequested
         - startedAt
         - finishedAt
         - durationMs
@@ -1185,6 +1406,9 @@ components:
         createdAt:
           type: string
           format: date-time
+        cancelRequested:
+          type: boolean
+          description: "`true` once an operator cancelled a `running` run (or `overlap: replace` superseded it) and its worker has not yet recorded the abort."
 
     RunList:
       type: object
@@ -1243,11 +1467,14 @@ components:
 
     StatsResponse:
       type: object
-      required: [jobs, runs, worker]
+      required: [paused, jobs, runs, worker]
       properties:
+        paused:
+          type: boolean
+          description: Whether the service-wide pause is set.
         jobs:
           type: object
-          required: [total, enabled, scheduled, nextDueAt]
+          required: [total, enabled, scheduled, autoDisabled, nextDueAt]
           properties:
             total:
               type: integer
@@ -1256,6 +1483,9 @@ components:
             scheduled:
               type: integer
               description: Enabled jobs that currently have a `nextRunAt`.
+            autoDisabled:
+              type: integer
+              description: "Jobs currently disabled by their own `disableAfterFailures` rule (`disabledReason: failures`)."
             nextDueAt:
               type: [string, "null"]
               format: date-time
@@ -1298,13 +1528,14 @@ components:
               description: Configured `WORKER_CONCURRENCY`.
             sinceStart:
               description: >-
-                Process-local counters (`succeeded`/`failed`/`retried`/`skipped`) since this
-                process started. `null` from an API-only process, which has no in-process
-                `Worker` and therefore no such counters — by design, not an omission.
+                Process-local counters (`succeeded`/`failed`/`retried`/`skipped`/`cancelled`/
+                `autoDisabled`) since this process started. `null` from an API-only process,
+                which has no in-process `Worker` and therefore no such counters — by design, not
+                an omission.
               oneOf:
                 - type: "null"
                 - type: object
-                  required: [succeeded, failed, retried, skipped]
+                  required: [succeeded, failed, retried, skipped, cancelled, autoDisabled]
                   properties:
                     succeeded:
                       type: integer
@@ -1314,6 +1545,11 @@ components:
                       type: integer
                     skipped:
                       type: integer
+                    cancelled:
+                      type: integer
+                    autoDisabled:
+                      type: integer
+                      description: Jobs that disabled themselves after consecutive failures.
 
     RunStatusCounts:
       type: object

@@ -37,27 +37,36 @@ path from `DB_PATH`, default `./data/scheduler.db` (the Docker image overrides t
 Schema (`Database.MIGRATIONS[0]`):
 - `jobs` — one row per job: name (primary key), description, tags (JSON array), enabled flag,
   schedule (JSON), target (JSON), target_key, timeout_ms, retry policy (JSON), next_run_at,
-  last_run_at/last_status, created_by/created_at/updated_at. Index `jobs_due` on `next_run_at`
-  (partial: enabled jobs with a pointer) for the poll query.
+  last_run_at/last_status, created_by/created_at/updated_at, and since migration 4 the firing
+  policies (`misfire`, `overlap`, `max_concurrency`, `min_interval_sec`, `jitter_sec`,
+  `next_base_at` — the firing instant before jitter) and the auto-disable state
+  (`disable_after_failures`, `consecutive_failures`, `disabled_reason`). Index `jobs_due` on
+  `next_run_at` (partial: enabled jobs with a pointer) for the poll query.
 - `runs` — one row per firing/attempt-history: id, job_name (FK to `jobs`, `ON DELETE CASCADE`),
   trigger, status, scheduled_for, attempt, max_attempts, next_attempt_at, started/finished_at,
   duration_ms, http_status, response, error, attempts (JSON array), created_at, and, since Stage 6,
   `owner_token` (the fencing token of whoever currently holds the lease; null when not `running`)
-  and `lease_until` (ms since epoch; null when not `running`, or a pre-Stage-6 leftover row).
+  and `lease_until` (ms since epoch; null when not `running`, or a pre-Stage-6 leftover row), and
+  since migration 4 `cancel_requested` (an operator's cancel of a running run, answered by the
+  owning worker's heartbeat).
   Indexes: `runs_job` (history lookups), `runs_due` (partial, the claim query), `runs_active`
   (partial, the overlap check), `runs_status`, `runs_created` (retention purge), `runs_lease`
   (partial, the reclaim sweep).
 - `worker_heartbeat` — one row per live worker process (`instance` primary key, `seen_at`); written
   on a timer by any process running a `Worker` loop, read by an API-only process's `/ready` and
   `/v1/stats` in place of the in-process `Worker` object it doesn't have.
+- `scheduler_state` — key/value switches shared by every process (`key` primary key, `value`
+  JSON); holds the pause-all state under `pause`.
 
 Migration mechanism: `Database.MIGRATIONS` is an ordered array of SQL strings; `#migrate()` reads
 `PRAGMA user_version`, and for every migration index at or above it, runs the SQL inside
-`BEGIN`/`COMMIT` and bumps `user_version`, rolling back on any failure. There are 3 migrations: the
+`BEGIN`/`COMMIT` and bumps `user_version`, rolling back on any failure. There are 4 migrations: the
 full initial schema, the Stage 6 lease ownership columns (`owner_token`, `lease_until`) and the
-`worker_heartbeat` table, and the public run ids (`public_id`). A fresh install starts at
-`user_version = 0` and applies all three; an upgrade applies only the entries above the stored
-`user_version`, after snapshotting a database with data.
+`worker_heartbeat` table, the public run ids (`public_id`), and the firing policies, cancel flag
+and `scheduler_state` table (every new column has a default, so old rows read back as
+`fire_now`/`skip`/1/0/0 and no cancel requested). A fresh install starts at `user_version = 0`
+and applies all four; an upgrade applies only the entries above the stored `user_version`, after
+snapshotting a database with data.
 
 ## Health endpoint
 

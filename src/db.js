@@ -72,5 +72,30 @@ export class Database extends CoreDatabase {
     UPDATE runs SET public_id = 'run_00000000' || lower(hex(randomblob(8))) WHERE public_id IS NULL;
     CREATE UNIQUE INDEX runs_public_id ON runs (public_id);
     `,
+    `
+    -- Firing policies per job: what happens when a firing is late (misfire), when the previous run is
+    -- still active (overlap), how many runs may execute at once, the minimum spacing between firings
+    -- and a random delay added to each firing. next_base_at is the firing instant before jitter, so
+    -- the following occurrence is computed from the schedule, not from the delayed time.
+    ALTER TABLE jobs ADD COLUMN misfire TEXT NOT NULL DEFAULT 'fire_now';
+    ALTER TABLE jobs ADD COLUMN overlap TEXT NOT NULL DEFAULT 'skip';
+    ALTER TABLE jobs ADD COLUMN max_concurrency INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE jobs ADD COLUMN min_interval_sec INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE jobs ADD COLUMN jitter_sec INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE jobs ADD COLUMN next_base_at INTEGER;
+    -- Auto-disable: after this many consecutive failed runs (0 = never) the job is disabled with
+    -- disabled_reason 'failures'; enabling it again clears both.
+    ALTER TABLE jobs ADD COLUMN disable_after_failures INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE jobs ADD COLUMN consecutive_failures INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE jobs ADD COLUMN disabled_reason TEXT;
+    -- An operator's cancel of a running run is a request the owning worker sees on its next
+    -- heartbeat (it may live in another process) and answers by aborting the HTTP call.
+    ALTER TABLE runs ADD COLUMN cancel_requested INTEGER NOT NULL DEFAULT 0;
+    -- Service-wide switches shared by every process: the pause-all state lives here.
+    CREATE TABLE scheduler_state (
+      key   TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
+    `,
   ];
 }
