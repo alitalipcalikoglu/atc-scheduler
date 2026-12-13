@@ -47,7 +47,8 @@ test('Config: externalCallCeilingMs < drainMs < forceExitMs across the whole MAX
     const c = Config.fromEnv(testEnv({ DEFAULT_TIMEOUT_MS: String(Math.min(1_000, maxTimeoutMs)), MAX_TIMEOUT_MS: String(maxTimeoutMs) }));
     assert.equal(c.externalCallCeilingMs, maxTimeoutMs);
     assert.equal(c.drainMs, maxTimeoutMs + 5_000);
-    assert.equal(c.forceExitMs, maxTimeoutMs + 10_000);
+    assert.equal(c.forceExitMs, maxTimeoutMs + c.auditDrainMs + 10_000);
+    assert.equal(c.auditDrainMs, 5_000);
     assert.ok(c.externalCallCeilingMs < c.drainMs && c.drainMs < c.forceExitMs);
   }
 });

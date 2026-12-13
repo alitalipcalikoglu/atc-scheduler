@@ -96,6 +96,8 @@ Scenario walkthroughs for every feature live in [examples/](examples/README.md),
 
 All settings come from environment variables and are validated at startup. See [.env.example](.env.example). Required: `SCHEDULER_API_KEYS`, `SIGNING_SECRET`.
 
+Shutdown budget: `AUDIT_DRAIN_MS` (default `5000`, at most `60000`; `30s` and the other duration forms are accepted) is how long the audit backlog may keep being delivered after the worker has drained. The force-exit budget is `MAX_TIMEOUT_MS` + `AUDIT_DRAIN_MS` + 10 000 (75 000 ms by default); PM2's `kill_timeout` in `ecosystem.config.cjs` is 690 000 ms, the largest value the validated ranges allow plus headroom. See [docs/READINESS.md](docs/READINESS.md).
+
 ## Breaking changes
 
 - **1.34: signatures bind method and path.** `X-Scheduler-Signature` tags are now `v2 = HMAC-SHA256(SIGNING_SECRET, "<t>.<METHOD>\n<path?query>\n<body>")` instead of `v1` over the body alone, so a signature captured on one route cannot be replayed against another route of the same receiver within the 300 s window. Receivers that verify must include the method (upper case) and the request path with its query string, see [examples/receiving-calls.md](examples/receiving-calls.md); a receiver still checking `v1` rejects every call until it is updated. `SIGNING_SECRET` itself is unchanged.

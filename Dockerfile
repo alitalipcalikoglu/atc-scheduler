@@ -17,4 +17,7 @@ VOLUME ["/data"]
 EXPOSE 3008
 HEALTHCHECK --interval=15s --timeout=3s --start-period=5s --retries=3 \
   CMD wget -qO- --no-check-certificate "$( [ -n "$TLS_CERT_PATH" ] && echo https || echo http )://127.0.0.1:3008/health" || exit 1
+# Graceful shutdown: SIGTERM starts the ordered steps (docs/READINESS.md); give the container at least
+# 690 s to stop (`docker stop -t 690`, compose `stop_grace_period: 690s`), the same budget as PM2's kill_timeout.
+STOPSIGNAL SIGTERM
 CMD ["node", "--disable-warning=ExperimentalWarning", "src/index.js"]
