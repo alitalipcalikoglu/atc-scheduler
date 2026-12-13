@@ -22,9 +22,9 @@
     "typecheck": "tsc -p jsconfig.json"
   },
   "dependencies": {
-    "@atc-web/atc-service-core": "github:alitalipcalikoglu/atc-service-core#v1.32.0",
+    "@atc-web/atc-service-core": "github:alitalipcalikoglu/atc-service-core#4659f532210f0ae32058dbbad9b252ba20d63db7",
     "@fastify/rate-limit": "11.2.0",
-    "fastify": "5.12.5"
+    "fastify": "5.12.9"
   },
   "devDependencies": {
     "@types/node": "22.20.3",
