@@ -7,7 +7,6 @@ import { ScheduleRule } from '../src/domain/schedule.js';
 import { SchedulerApi } from '../src/http/scheduler-api.js';
 import { HttpCaller } from '../src/net/http-caller.js';
 import { NetGuard } from '@atc-web/atc-service-core/http';
-import { Signer } from '../src/net/signer.js';
 import { HeartbeatStore } from '../src/store/heartbeat-store.js';
 import { JobStore } from '../src/store/job-store.js';
 import { RunStore } from '../src/store/run-store.js';
@@ -76,7 +75,7 @@ export function testService(overrides, publisher) {
   const state = new StateStore(db);
   const guard = new NetGuard({ allowHttp: config.targetAllowHttp, allowPrivate: config.targetAllowPrivate, allowedHosts: config.targetAllowedHosts });
   const service = new JobService({ db, jobs, runs, state, guard, schedule: new ScheduleRule({ defaultTimezone: config.defaultTimezone }), options: config, now: clock.now, random: () => 0 });
-  const caller = new HttpCaller({ signer: new Signer(config.signingSecret), guard, targetKeys: config.targetKeys, now: clock.now });
+  const caller = new HttpCaller({ signingSecret: config.signingSecret, guard, targetKeys: config.targetKeys, now: clock.now });
   const worker = new Worker({ service, jobs, runs, presence, caller, log: silent, options: { concurrency: config.workerConcurrency, pollMs: config.pollMs, retentionDays: config.runRetentionDays, maxBackoffSec: config.maxBackoffSec, leaseMs: config.leaseMs, heartbeatMs: config.heartbeatMs, drainMs: 5_000 }, publisher, now: clock.now, random: () => 0.5 });
   return { config, clock, db, jobs, runs, presence, state, guard, service, caller, worker, now: clock.now, version: VERSION };
 }

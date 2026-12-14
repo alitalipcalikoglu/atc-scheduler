@@ -4,6 +4,7 @@ import Fastify from 'fastify';
 import { AuditClient } from '@atc-web/atc-service-core/audit';
 import { createErrorHandler, jsonParser, registerInfo, registerOpenApi, registerProbes, registerRequestContext, requestOptions } from '@atc-web/atc-service-core/fastify';
 import { Idempotency } from '@atc-web/atc-service-core/idempotency';
+import { Cursor, Page } from '@atc-web/atc-service-core/pagination';
 import { SchedulerError } from '../domain/errors.js';
 import { RunStore } from '../store/run-store.js';
 import { ApiKeyAuth } from './api-key-auth.js';
@@ -207,9 +208,19 @@ export class SchedulerApi {
   /** @param {Record<string, string|undefined>} q */
   #runs(q) {
     const limit = q.limit ? Number(q.limit) : 50;
-    const rows = this.runs.list({ jobName: q.job, status: /** @type {any} */ (q.status) }, { limit: limit + 1, beforeId: q.cursor ? Number(q.cursor) : undefined });
-    const items = rows.slice(0, limit);
-    return { items: items.map(Views.run), nextCursor: rows.length > limit ? String(items[items.length - 1].id) : null };
+    const beforeId = q.cursor ? Cursor.decode(q.cursor, SchedulerApi.#isRunCursor).seq : undefined;
+    const rows = this.runs.list({ jobName: q.job, status: /** @type {any} */ (q.status) }, { limit: limit + 1, beforeId });
+    const { items, nextCursor } = Page.of(rows, limit, (last) => ({ seq: last.id }));
+    return { items: items.map(Views.run), nextCursor };
+  }
+
+  /**
+   * Shape of the run lists' opaque cursor: `{ seq }`, the internal position of the last run on the page.
+   * @param {Record<string, unknown>} p
+   * @returns {p is { seq: number }}
+   */
+  static #isRunCursor(p) {
+    return Number.isSafeInteger(p.seq) && /** @type {number} */ (p.seq) > 0;
   }
 
   #stats() {

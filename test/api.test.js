@@ -59,7 +59,7 @@ test('API: job lifecycle, listing, validation', async (t) => {
   assert.deepEqual(json(await app.inject({ url: '/v1/jobs?enabled=false', headers: bearer(READ_KEY) })).items.map((/** @type {any} */ j) => j.name), ['cleanup']);
   assert.deepEqual(json(await app.inject({ url: '/v1/jobs?q=report', headers: bearer(READ_KEY) })).items.map((/** @type {any} */ j) => j.name), ['nightly.report']);
   list = json(await app.inject({ url: '/v1/jobs?limit=2', headers: bearer(READ_KEY) }));
-  assert.equal(list.nextCursor, 'nightly.report');
+  assert.equal(typeof list.nextCursor, 'string');
   list = json(await app.inject({ url: `/v1/jobs?limit=2&cursor=${list.nextCursor}`, headers: bearer(READ_KEY) }));
   assert.deepEqual([list.items.map((/** @type {any} */ j) => j.name), list.nextCursor], [['once'], null]);
 
@@ -111,6 +111,19 @@ test('API: manual runs, run listing, cancel, and the worker end to end', async (
   assert.ok(runs.nextCursor);
   assert.match(okRun.id, /^run_[0-9a-z]{6,12}[0-9a-f]{16}$/);
   assert.deepEqual(json(await app.inject({ url: `/v1/runs?limit=1&cursor=${runs.nextCursor}`, headers: bearer(READ_KEY) })).items.map((/** @type {any} */ r) => r.id), [okRun.id]);
+  // Regression: every list cursor is the core opaque cursor; garbage, wrong-shape and the old raw forms are 400 INVALID_CURSOR.
+  const enc = (/** @type {unknown} */ v) => Buffer.from(JSON.stringify(v)).toString('base64url');
+  const cases = {
+    '/v1/jobs': ['nightly.report', 'a b', enc({ name: 'Bad Name' }), enc({ seq: 1 })],
+    '/v1/runs': ['12', enc({ seq: 0 }), enc({ seq: '3' }), enc({ name: 'ok' })],
+    '/v1/jobs/bad/runs': ['7', 'garbage', enc([1])],
+  };
+  for (const [url, bads] of Object.entries(cases)) {
+    for (const bad of bads) {
+      const r = await app.inject({ url: `${url}?cursor=${encodeURIComponent(bad)}`, headers: bearer(READ_KEY) });
+      assert.deepEqual([r.statusCode, r.json().error.code], [400, 'INVALID_CURSOR'], `${url} ${bad}`);
+    }
+  }
   assert.equal((await app.inject({ url: '/v1/jobs/nope/runs', headers: bearer(READ_KEY) })).statusCode, 404);
   assert.equal((await app.inject({ url: '/v1/runs/run_mgx1k2ab0123456789abcdef', headers: bearer(READ_KEY) })).statusCode, 404);
   assert.equal((await app.inject({ url: '/v1/runs/999', headers: bearer(READ_KEY) })).statusCode, 400);

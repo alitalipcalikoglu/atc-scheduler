@@ -173,7 +173,7 @@ paths:
         - $ref: "#/components/parameters/JobsTag"
         - $ref: "#/components/parameters/JobsEnabled"
         - $ref: "#/components/parameters/Limit"
-        - $ref: "#/components/parameters/JobsCursor"
+        - $ref: "#/components/parameters/Cursor"
       responses:
         "200":
           description: Page of jobs.
@@ -325,7 +325,7 @@ paths:
         - $ref: "#/components/parameters/JobName"
         - $ref: "#/components/parameters/RunsStatus"
         - $ref: "#/components/parameters/Limit"
-        - $ref: "#/components/parameters/RunsBefore"
+        - $ref: "#/components/parameters/Cursor"
       responses:
         "200":
           description: Page of runs for this job.
@@ -354,7 +354,7 @@ paths:
         - $ref: "#/components/parameters/RunsJob"
         - $ref: "#/components/parameters/RunsStatus"
         - $ref: "#/components/parameters/Limit"
-        - $ref: "#/components/parameters/RunsBefore"
+        - $ref: "#/components/parameters/Cursor"
       responses:
         "200":
           description: Page of runs.
@@ -693,13 +693,15 @@ components:
       schema:
         type: string
         enum: ["true", "false"]
-    JobsCursor:
+    Cursor:
       name: cursor
       in: query
       required: false
-      description: Opaque keyset cursor — the `name` of the last item from the previous page.
+      description: Opaque `nextCursor` from the previous page of the same list; anything else is `400 INVALID_CURSOR`.
       schema:
-        $ref: "#/components/schemas/JobNameValue"
+        type: string
+        minLength: 1
+        maxLength: 512
     Limit:
       name: limit
       in: query
@@ -720,14 +722,6 @@ components:
       required: false
       schema:
         $ref: "#/components/schemas/JobNameValue"
-    RunsBefore:
-      name: cursor
-      in: query
-      required: false
-      description: Opaque `nextCursor` from the previous page.
-      schema:
-        type: string
-        pattern: "^[1-9][0-9]{0,15}$"
 
   responses:
     Unauthorized:
@@ -771,8 +765,8 @@ components:
       description: >-
         Either a body/query that fails JSON Schema validation (`VALIDATION_FAILED`) or one that
         passes schema validation but fails a domain rule — `INVALID_SCHEDULE`, `INVALID_TARGET`,
-        `INVALID_POLICY` or `UNKNOWN_TARGET_KEY`. See each schema's description for exactly which
-        rule produced which code.
+        `INVALID_POLICY` or `UNKNOWN_TARGET_KEY`; on a list, `INVALID_CURSOR` for a `cursor` the list
+        did not issue. See each schema's description for exactly which rule produced which code.
       content:
         application/json:
           schema:
@@ -793,6 +787,9 @@ components:
             unknownTargetKey:
               value:
                 error: { code: UNKNOWN_TARGET_KEY, message: "target key \"billing\" is not configured (TARGET_KEYS)" }
+            invalidCursor:
+              value:
+                error: { code: INVALID_CURSOR, message: "cursor is not valid" }
     InvalidSchedule:
       description: The `cron` expression or `timezone` is invalid.
       content:

@@ -2,6 +2,8 @@ import { Ids } from '@atc-web/atc-service-core/ids';
 /** JSON Schemas for the HTTP surface. Semantic checks (cron, URL, headers) happen in the domain layer. */
 export class Schemas {
   static name = { type: 'string', pattern: '^[a-z0-9]+([.\\-_][a-z0-9]+)*$', maxLength: 80 };
+  /** Opaque list cursor (core `Cursor`); its content is checked when it is decoded. */
+  static cursor = { type: 'string', minLength: 1, maxLength: 512 };
   static tags = { type: 'array', maxItems: 20, items: { type: 'string', minLength: 1, maxLength: 40 } };
   static description = { type: 'string', maxLength: 500 };
   static schedule = {
@@ -52,11 +54,11 @@ export class Schemas {
   static limit = { type: 'string', pattern: '^([1-9]|[1-9][0-9]|1[0-9][0-9]|200)$' };
   static listQuery = {
     type: 'object', additionalProperties: false,
-    properties: { q: { type: 'string', minLength: 1, maxLength: 120 }, tag: { type: 'string', minLength: 1, maxLength: 40 }, enabled: { type: 'string', enum: ['true', 'false'] }, limit: Schemas.limit, cursor: Schemas.name },
+    properties: { q: { type: 'string', minLength: 1, maxLength: 120 }, tag: { type: 'string', minLength: 1, maxLength: 40 }, enabled: { type: 'string', enum: ['true', 'false'] }, limit: Schemas.limit, cursor: Schemas.cursor },
   };
   static runsQuery = {
     type: 'object', additionalProperties: false,
-    properties: { status: { type: 'string', enum: ['pending', 'running', 'retrying', 'succeeded', 'failed', 'skipped', 'cancelled'] }, job: Schemas.name, limit: Schemas.limit, cursor: { type: 'string', pattern: '^[1-9][0-9]{0,15}$' } },
+    properties: { status: { type: 'string', enum: ['pending', 'running', 'retrying', 'succeeded', 'failed', 'skipped', 'cancelled'] }, job: Schemas.name, limit: Schemas.limit, cursor: Schemas.cursor },
   };
   static previewQuery = {
     type: 'object', additionalProperties: false, required: ['cron'],

@@ -18,7 +18,7 @@ scurl "$SCHED/v1/runs?job=nightly.report&status=skipped"
 Filters: `status`, `job`. Newest first. Pagination is keyset: the response carries `nextCursor` (opaque) while more rows exist; pass it as `cursor`:
 
 ```bash
-scurl "$SCHED/v1/runs?limit=50&cursor=8360"
+scurl "$SCHED/v1/runs?limit=50&cursor=eyJzZXEiOjgzNjB9"
 ```
 
 `limit` ≤ 200.

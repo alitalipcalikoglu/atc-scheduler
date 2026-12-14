@@ -9,7 +9,6 @@ import { ConsoleLogger } from '@atc-web/atc-service-core/log';
 import { HttpCaller } from './net/http-caller.js';
 import { NetGuard } from '@atc-web/atc-service-core/http';
 import { readServiceVersion } from '@atc-web/atc-service-core/fastify';
-import { Signer } from './net/signer.js';
 import { HeartbeatStore } from './store/heartbeat-store.js';
 import { JobStore } from './store/job-store.js';
 import { RunStore } from './store/run-store.js';
@@ -51,7 +50,7 @@ export class Application {
     this.state = new StateStore(this.db);
     const guard = new NetGuard({ allowHttp: config.targetAllowHttp, allowPrivate: config.targetAllowPrivate, allowedHosts: config.targetAllowedHosts });
     this.service = new JobService({ db: this.db, jobs: this.jobs, runs: this.runs, state: this.state, guard, schedule: new ScheduleRule({ defaultTimezone: config.defaultTimezone }), options: config });
-    this.caller = new HttpCaller({ signer: new Signer(config.signingSecret), guard, targetKeys: config.targetKeys });
+    this.caller = new HttpCaller({ signingSecret: config.signingSecret, guard, targetKeys: config.targetKeys });
     /** @type {import('fastify').FastifyInstance|null} */
     this.app = null;
     /** @type {Worker|null} */

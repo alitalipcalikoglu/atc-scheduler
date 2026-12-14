@@ -1,3 +1,4 @@
+import { Cursor, Page } from '@atc-web/atc-service-core/pagination';
 import { CronExpression } from './cron.js';
 import { SchedulerError } from './errors.js';
 import { ScheduleRule } from './schedule.js';
@@ -122,9 +123,18 @@ export class JobService {
    * @param {{ limit: number, cursor?: string }} page
    */
   list(filter, { limit, cursor }) {
-    const rows = this.jobs.list(filter, { limit: limit + 1, after: cursor });
-    const items = rows.slice(0, limit);
-    return { items, nextCursor: rows.length > limit ? items[items.length - 1].name : null };
+    const after = cursor === undefined ? undefined : Cursor.decode(cursor, JobService.#isJobCursor).name;
+    const rows = this.jobs.list(filter, { limit: limit + 1, after });
+    return Page.of(rows, limit, (last) => ({ name: last.name }));
+  }
+
+  /**
+   * Shape of the job list's opaque cursor: `{ name }` of the last job on the page.
+   * @param {Record<string, unknown>} p
+   * @returns {p is { name: string }}
+   */
+  static #isJobCursor(p) {
+    return typeof p.name === 'string' && p.name.length <= 80 && /^[a-z0-9]+([.\-_][a-z0-9]+)*$/.test(p.name);
   }
 
   /**

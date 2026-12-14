@@ -5,7 +5,6 @@ import { JobService } from '../src/domain/job-service.js';
 import { ScheduleRule } from '../src/domain/schedule.js';
 import { HttpCaller } from '../src/net/http-caller.js';
 import { NetGuard } from '@atc-web/atc-service-core/http';
-import { Signer } from '../src/net/signer.js';
 import { HeartbeatStore } from '../src/store/heartbeat-store.js';
 import { JobStore } from '../src/store/job-store.js';
 import { RunStore } from '../src/store/run-store.js';
@@ -107,7 +106,7 @@ test('Worker: a late-returning owner cannot overwrite a run another worker alrea
   const staleToken = /** @type {string} */ (claimed.owner_token);
   clock.advance(6_000); // this worker's lease is now expired; it is still "about to" finish, unaware
   // A second worker reclaims the run (in-loop sweep) as a failed/retrying attempt.
-  const worker2 = new Worker({ service, jobs: service.jobs, runs, presence: new HeartbeatStore(new Database(':memory:')), caller: new HttpCaller({ signer: new Signer(SIGNING), guard: new NetGuard({ allowHttp: true, allowPrivate: true, allowedHosts: [] }), targetKeys: new Map() }), log: silent, options: { concurrency: 1, pollMs: 100, retentionDays: 30, maxBackoffSec: 3600, leaseMs: 5_000, heartbeatMs: 1_000, drainMs: 5_000 }, now: clock.now });
+  const worker2 = new Worker({ service, jobs: service.jobs, runs, presence: new HeartbeatStore(new Database(':memory:')), caller: new HttpCaller({ signingSecret: SIGNING, guard: new NetGuard({ allowHttp: true, allowPrivate: true, allowedHosts: [] }), targetKeys: new Map() }), log: silent, options: { concurrency: 1, pollMs: 100, retentionDays: 30, maxBackoffSec: 3600, leaseMs: 5_000, heartbeatMs: 1_000, drainMs: 5_000 }, now: clock.now });
   worker2.recover();
   const afterReclaim = runs.get(triggered.id);
   assert.equal(afterReclaim?.status, 'retrying');
@@ -130,7 +129,7 @@ test('Worker: heartbeat keeps a long in-flight call owned across the original le
   const presence = new HeartbeatStore(db);
   const guard = new NetGuard({ allowHttp: true, allowPrivate: true, allowedHosts: [] });
   const service = new JobService({ db, jobs, runs, state: new StateStore(db), guard, schedule: new ScheduleRule({ defaultTimezone: 'UTC' }), options: { targetKeys: new Map(), defaultTimeoutMs: 5000, maxTimeoutMs: 10000, maxRetries: 5, maxBackoffSec: 60, maxBodyBytes: 16384, misfireThresholdMs: 60_000, maxCatchUp: 10, defaultDisableAfterFailures: 0 } });
-  const caller = new HttpCaller({ signer: new Signer(SIGNING), guard, targetKeys: new Map() });
+  const caller = new HttpCaller({ signingSecret: SIGNING, guard, targetKeys: new Map() });
   const worker = new Worker({ service, jobs, runs, presence, caller, log: silent, options: { concurrency: 1, pollMs: 50, retentionDays: 30, maxBackoffSec: 60, leaseMs: 120, heartbeatMs: 40, drainMs: 5_000 } });
   service.create({ name: 'slow', schedule: { cron: '* * * * *' }, target: { url: `${target.url}/x` }, timeoutMs: 2000 }, 'console');
   const run = service.trigger('slow');
@@ -149,7 +148,7 @@ test('Worker: without a heartbeat, a call longer than the lease is reclaimable m
   const presence = new HeartbeatStore(db);
   const guard = new NetGuard({ allowHttp: true, allowPrivate: true, allowedHosts: [] });
   const service = new JobService({ db, jobs, runs, state: new StateStore(db), guard, schedule: new ScheduleRule({ defaultTimezone: 'UTC' }), options: { targetKeys: new Map(), defaultTimeoutMs: 5000, maxTimeoutMs: 10000, maxRetries: 5, maxBackoffSec: 60, maxBodyBytes: 16384, misfireThresholdMs: 60_000, maxCatchUp: 10, defaultDisableAfterFailures: 0 } });
-  const caller = new HttpCaller({ signer: new Signer(SIGNING), guard, targetKeys: new Map() });
+  const caller = new HttpCaller({ signingSecret: SIGNING, guard, targetKeys: new Map() });
   // heartbeatMs longer than the whole call: the lease will lapse before any renewal fires.
   const worker = new Worker({ service, jobs, runs, presence, caller, log: silent, options: { concurrency: 1, pollMs: 50, retentionDays: 30, maxBackoffSec: 60, leaseMs: 60, heartbeatMs: 10_000, drainMs: 5_000 } });
   service.create({ name: 'slow', schedule: { cron: '* * * * *' }, target: { url: `${target.url}/x` }, timeoutMs: 2000 }, 'console');

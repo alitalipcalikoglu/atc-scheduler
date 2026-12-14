@@ -88,7 +88,7 @@ curl -s -X POST http://localhost:3008/v1/jobs \
 ## Conventions
 
 - Runs have ids in the platform's one format, `run_<time><random>` (also sent to targets as `x-scheduler-run` and in `ops.scheduler.job_failed`); jobs are named.
-- Lists answer `{ items, nextCursor }`; pass `nextCursor` back as `cursor`.
+- Lists answer `{ items, nextCursor }`; pass `nextCursor` back as `cursor`. Cursors are opaque; one the list did not issue is `400 INVALID_CURSOR`.
 - `POST /v1/jobs`, `POST /v1/jobs/{name}/run` and `POST /v1/runs/{id}/cancel` honour `Idempotency-Key`: a repeat with the same key (per API key and caller, 24 h) replays the first 2xx answer with `Idempotent-Replayed: true`, so a retried manual run never fires twice.
 
 ## Examples
@@ -133,7 +133,7 @@ Class-based; dependencies are injected through constructors, `src/application.js
 | `CronExpression`, `WallClock` | `src/domain/cron.js` | Cron parsing and timezone-aware next-firing search |
 | `ScheduleRule` | `src/domain/schedule.js` | Cron or one-shot normalisation |
 | `JobService`, `SchedulerError` | `src/domain/` | Validation, lifecycle, firing with misfire/overlap/spacing/jitter, cancel, pause, preview |
-| `NetGuard`, `Signer`, `HttpCaller` | `src/net/` | SSRF guard, HMAC signatures, the outbound call |
+| `NetGuard`, `HttpCaller` | `src/net/` | SSRF guard, the outbound call and its HMAC signature (core `Signer`) |
 | `Worker` | `src/worker.js` | Firing loop, concurrency, retries, in-flight abort, auto-disable, recovery, retention |
 | `SchedulerApi`, `ApiKeyAuth`, `Schemas`, `Views` | `src/http/` | Fastify routes, roles, shapes |
 

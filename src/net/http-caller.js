@@ -1,5 +1,4 @@
-import { CallError, HttpCaller as CoreHttpCaller } from '@atc-web/atc-service-core/http';
-import { Signer } from './signer.js';
+import { CallError, HttpCaller as CoreHttpCaller, Signer } from '@atc-web/atc-service-core/http';
 
 /** @typedef {import('@atc-web/atc-service-core/http').NetGuard} NetGuard */
 /** @typedef {import('../types.js').Target} Target */
@@ -13,19 +12,23 @@ export { CallError };
  * The actual socket work (pinned-address connect, timeout, bounded response read) is
  * service-core's `HttpCaller.send()`; everything above — arbitrary method, bearer-token lookup,
  * scheduler's own signature/headers — is this service's own delivery policy, not generic infra.
+ *
+ * Signature: `X-Scheduler-Signature: t=<unix seconds>,v2=<hex>`, core `Signer` over the method, the
+ * target's path and query, and the raw body (the empty string without one), keyed by `SIGNING_SECRET`.
  */
 export class HttpCaller {
   static USER_AGENT = 'atc-scheduler/1.0';
+  static SIGNATURE_HEADER = 'x-scheduler-signature';
 
   /**
    * @param {object} opts
-   * @param {Signer} opts.signer
+   * @param {string} opts.signingSecret `SIGNING_SECRET`, the key of the request signature.
    * @param {NetGuard} opts.guard
    * @param {Map<string, string>} opts.targetKeys
    * @param {() => number} [opts.now]
    */
-  constructor({ signer, guard, targetKeys, now = Date.now }) {
-    this.signer = signer;
+  constructor({ signingSecret, guard, targetKeys, now = Date.now }) {
+    this.secrets = [signingSecret];
     this.guard = guard;
     this.targetKeys = targetKeys;
     this.now = now;
@@ -59,7 +62,7 @@ export class HttpCaller {
       'x-scheduler-run': String(run),
       'x-scheduler-attempt': String(attempt),
       'x-scheduler-timestamp': new Date(now).toISOString(),
-      [Signer.HEADER]: this.signer.sign(body, Math.floor(now / 1000), { method: target.method, path: Signer.pathOf(vetted.url) }),
+      [HttpCaller.SIGNATURE_HEADER]: Signer.sign(body, Math.floor(now / 1000), this.secrets, { method: target.method, path: `${vetted.url.pathname}${vetted.url.search}` }),
       ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
       ...(hasBody ? { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(body)) } : { 'content-length': '0' }),
     };

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { Signer } from '../src/net/signer.js';
+import { Signer } from '@atc-web/atc-service-core/http';
 import { FLAGS_TOKEN, SIGNING, targetServer, testService } from './helpers.js';
 
 const iso = (/** @type {number|null} */ t) => (t === null ? null : new Date(t).toISOString());
@@ -34,8 +34,9 @@ test('Worker: successful call carries signature, run headers, bearer token and b
   // never receives platform trace/request-id headers.
   assert.equal('traceparent' in req.headers, false);
   assert.equal('x-request-id' in req.headers, false);
-  assert.ok(new Signer(SIGNING).verify(req.body, String(req.headers['x-scheduler-signature']), { now: clock.now(), scope: { method: req.method, path: req.url } }), 'signature verifies against method, path and the raw body');
-  assert.equal(new Signer(SIGNING).verify(req.body, String(req.headers['x-scheduler-signature']), { now: clock.now(), scope: { method: req.method, path: '/elsewhere' } }), false, 'a captured signature does not transfer to another path');
+  assert.match(String(req.headers['x-scheduler-signature']), /^t=\d+,v2=[0-9a-f]{64}$/, 'one v2 tag, the only format');
+  assert.ok(Signer.verify([SIGNING], req.body, String(req.headers['x-scheduler-signature']), { now: clock.now(), scope: { method: req.method, path: req.url } }), 'signature verifies against method, path and the raw body');
+  assert.equal(Signer.verify([SIGNING], req.body, String(req.headers['x-scheduler-signature']), { now: clock.now(), scope: { method: req.method, path: '/elsewhere' } }), false, 'a captured signature does not transfer to another path');
   assert.deepEqual(worker.counters, { succeeded: 1, failed: 0, retried: 0, skipped: 0, cancelled: 0, autoDisabled: 0 });
 });
 
@@ -52,7 +53,7 @@ test('Worker: GET without body signs the empty string and sends no token without
   assert.equal(req.body, '');
   assert.equal(req.headers.authorization, undefined);
   assert.equal(req.headers['content-length'], '0');
-  assert.ok(new Signer(SIGNING).verify('', String(req.headers['x-scheduler-signature']), { now: clock.now(), scope: { method: req.method, path: req.url } }));
+  assert.ok(Signer.verify([SIGNING], '', String(req.headers['x-scheduler-signature']), { now: clock.now(), scope: { method: req.method, path: req.url } }));
 });
 
 test('Worker: retryable failures back off exponentially, then succeed', async (t) => {
