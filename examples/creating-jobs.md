@@ -42,7 +42,7 @@ scurl -X POST $SCHED/v1/jobs -d '{
 | `schedule` | yes | | `{ cron, timezone? }` or `{ at }`. See [schedules](schedules.md). |
 | `target` | yes | | `{ url, method?, headers?, body? }`. See [targets](targets-and-keys.md). |
 | `targetKey` | no | `null` | Name from `TARGET_KEYS`; adds `Authorization: Bearer …` to the call. |
-| `timeoutMs` | no | `DEFAULT_TIMEOUT_MS` | 1000 … `MAX_TIMEOUT_MS`. |
+| `timeoutMs` | no | `DEFAULT_TIMEOUT_MS` | 1000 … `MAX_TIMEOUT_MS`. Covers the whole attempt: address lookup, connect and answer. A DNS resolver that does not answer in time fails the attempt as a timeout (retried) and nothing is sent. |
 | `retry` | no | `{ max: 3, backoffSec: 30 }` | See [retries](retries.md). A partial object keeps the other default. |
 | `enabled` | no | `true` | `false` creates a paused job (`nextRunAt: null`). |
 | `description`, `tags` | no | `''`, `[]` | Tags are lower-cased, trimmed, de-duplicated, sorted. |

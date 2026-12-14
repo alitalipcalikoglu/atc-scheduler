@@ -37,17 +37,24 @@ export class HttpCaller {
   /**
    * @param {{ job: string, run: string, attempt: number, target: Target, targetKey: string|null, timeoutMs: number, signal?: AbortSignal }} call
    *   `signal`: an operator's cancel; aborting it destroys the request and rejects with code `CANCELLED`.
+   *   `timeoutMs` bounds the whole call: the address lookup races it (code `TIMEOUT` when the resolver
+   *   does not answer in time, nothing sent) and whatever the lookup took is taken from the request.
    * @returns {Promise<CallResult>} 2xx outcome; rejects with {@link CallError} otherwise.
    */
   async call({ job, run, attempt, target, targetKey, timeoutMs, signal }) {
+    const started = performance.now();
     /** @type {import('@atc-web/atc-service-core/http').VettedTarget} */
     let vetted;
     try {
-      vetted = await this.guard.resolve(target.url);
+      const deadline = AbortSignal.timeout(timeoutMs);
+      vetted = await this.guard.resolve(target.url, { signal: signal ? AbortSignal.any([signal, deadline]) : deadline });
     } catch (err) {
       const e = /** @type {{ code?: string, message: string, retryable?: boolean }} */ (err);
+      if (e.code === 'ABORTED') throw new CallError('target call cancelled', { retryable: false, code: 'CANCELLED' });
       throw new CallError(e.message, { retryable: e.retryable === true, code: e.code });
     }
+    const left = Math.floor(timeoutMs - (performance.now() - started));
+    if (left <= 0) throw new CallError(`target: the address lookup used the ${timeoutMs} ms budget`, { retryable: true, code: 'TIMEOUT' });
     const token = targetKey === null ? undefined : this.targetKeys.get(targetKey);
     if (targetKey !== null && token === undefined) throw new CallError(`target key "${targetKey}" is not configured`, { retryable: false, code: 'UNKNOWN_TARGET_KEY' });
     const hasBody = target.body !== undefined && target.method !== 'GET' && target.method !== 'DELETE';
@@ -66,7 +73,13 @@ export class HttpCaller {
       ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
       ...(hasBody ? { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(body)) } : { 'content-length': '0' }),
     };
-    return CoreHttpCaller.send(vetted, target.method, headers, body, timeoutMs, 'target', { signal });
+    try {
+      return await CoreHttpCaller.send(vetted, target.method, headers, body, left, 'target', { signal });
+    } catch (err) {
+      // The request ran on what the lookup left; the run reports the job's own timeout.
+      if (err instanceof CallError && err.code === 'TIMEOUT') throw new CallError(`target timed out after ${timeoutMs}ms`, { retryable: true, code: 'TIMEOUT' });
+      throw err;
+    }
   }
 
   /** Whether a failed call with this status may succeed later. @param {number} status */
