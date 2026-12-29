@@ -5,3 +5,4 @@ test
 *.md
 LICENSE
 ecosystem.config.cjs
+*.atc-tmp-*

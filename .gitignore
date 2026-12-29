@@ -3,3 +3,4 @@ node_modules/
 data/
 .DS_Store
 ecosystem.split.generated.cjs
+*.atc-tmp-*
