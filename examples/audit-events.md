@@ -7,7 +7,7 @@ AUDIT_URL=http://10.0.0.5:3005
 AUDIT_API_KEY=<the scheduler key from AUDIT_API_KEYS, role write>
 ```
 
-The key id becomes the event `source` on the audit side. Events are buffered in memory (up to 5 000), flushed every 2 seconds in batches of 200, retried with backoff and idempotent ids, and dropped with a log line when the audit service rejects them. A request is never slowed down or failed by auditing.
+The key id becomes the event `source` on the audit side. Events are buffered in memory (up to 5 000), flushed every 2 seconds in batches of 200, retried with backoff and idempotent ids, and kept while the audit service refuses the key or cannot be reached; only events it finds invalid are dropped, with a log line. A request is never slowed down or failed by auditing.
 
 ## Actions
 

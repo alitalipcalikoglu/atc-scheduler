@@ -12,8 +12,8 @@ in 20 minutes" does not need to build its own timer, retry logic or SSRF guard.
 - `atc-audit` (`AUDIT_URL` + `AUDIT_API_KEY`): optional. Both env vars unset means audit forwarding is
   off entirely (`Config.#parseAudit` returns `null`); both must be set together or `Config.fromEnv`
   refuses to start. When configured, write/security events are buffered in memory and sent in the
-  background (`src/net/audit-client.js`) — `atc-audit` being down or slow never blocks or fails the
-  triggering API request; events are retried and eventually dropped with a log line (see "Retry
+  background (`@atc-web/atc-service-core/audit`) — `atc-audit` being down or slow never blocks or fails the
+  triggering API request; events are retried and kept; only invalid ones, or the oldest when the buffer is full, are dropped with a log line (see "Retry
   policy"). Not required at startup beyond the both-or-neither env check.
 - Job targets (the URL each job calls, e.g. `atc-flags`, `atc-notify`, any HTTP endpoint named in a job's
   `target.url`): not a startup dependency at all — jobs are arbitrary and validated individually.
@@ -207,10 +207,11 @@ timeout (one run's ceiling); `HEARTBEAT_MS` is how often an in-flight run renews
   (default 3600). A run is only retried when the failure is marked retryable (timeouts, DNS
   failures, `408`/`425`/`429`/`5xx`, connection errors) — other failures (e.g. missing target key,
   blocked target, non-retryable HTTP status) fail on the first attempt regardless of `retry.max`.
-- **Audit events** (`src/net/audit-client.js` `#send`): `delayMs = min(30_000, 500 * 2^attempt)`,
+- **Audit events** (`AuditClient` in `@atc-web/atc-service-core/audit`): `delayMs = min(30_000, 500 * 2^attempt)`,
   also pure exponential with **no jitter**, up to `AuditClient.MAX_ATTEMPTS` = 6 attempts per batch
-  send. A `4xx` other than `429` is treated as permanent (event dropped, logged, not retried); a
-  batch that still fails after 6 attempts is left in the buffer for the *next* scheduled flush
+  send. A `400`, `413` or `422` from the audit service halves the batch until the invalid event stands
+  alone; only that one is dropped and logged. A `401`, `403`, `404` or redirect keeps every event and
+  pauses the timer (5 s doubling to 5 min); a batch that still fails after 6 attempts is left in the buffer for the *next* scheduled flush
   (every `flushMs`, default 2000 ms) rather than retried immediately again.
 
 ## Idempotency
@@ -345,11 +346,15 @@ siblings while the process is live can capture a state that is missing recently-
   `-1` when nothing is scheduled.
 - `scheduler_process_uptime_seconds` — `process.uptime()`, process-scoped by definition.
 
+`audit_forward_enabled`, `audit_forward_events_total{result}`, `audit_forward_pending` and
+`audit_forward_refused_status` cover audit forwarding (process-local, reset on restart):
+alert on a rising `dropped`, a `pending` that does not drain or a non-zero `refused_status`.
+
 ## Logging
 
 Fastify's default structured request logging applies, with `reqId` on every request log line
-(`requestIdHeader: 'x-request-id'`, falling back to `genReqId: () => randomUUID()` when the caller
-sends none) and `req.headers.authorization` redacted (`redact: ['req.headers.authorization']`).
+(an inbound `X-Request-Id` of up to 128 characters, a fresh `randomUUID()` when the caller
+sends none or a longer one) and `req.headers.authorization` redacted (`redact: ['req.headers.authorization']`).
 Worker and audit-client log lines are hand-built structured objects, not tied to a per-request
 `reqId`: run outcomes carry `{ job, run, attempt, status, httpStatus, durationMs, nextAttemptAt }`
 (plus `error` on failure/retry); the audit client logs `{ buffered }` on a full-buffer drop and
@@ -365,15 +370,15 @@ requests, under its own field name).
 ## Tracing
 
 `atc-scheduler` sits behind the gateway/console/peer-service trust boundary (it is never reached
-directly by an untrusted client), so it already unconditionally accepts and logs whatever
-`X-Request-Id` a caller sends via `requestIdHeader: 'x-request-id'` in `src/http/scheduler-api.js`
+directly by an untrusted client), so it accepts and logs any
+`X-Request-Id` of up to 128 characters a caller sends, in `src/http/scheduler-api.js`
 — this predates the current architecture review and is not new. It also parses an inbound
 `traceparent` via `@atc-web/atc-service-core`'s `registerRequestContext`, trust-gated on `TRUST_PROXY`
 (same boundary as `X-Forwarded-*`): trusted, the caller's trace-id is continued with a fresh
 span-id; untrusted or malformed, a fresh trace is started. Both `traceId`/`spanId` are logged on
 every request line — see [OBSERVABILITY.md](../../atc-stack/docs/OBSERVABILITY.md). `atc-scheduler`'s own
 outbound calls — to job targets (external, operator-configured — `src/net/http-caller.js`) and to
-`atc-audit` (`src/net/audit-client.js`, deliberately unwired — see OBSERVABILITY.md's trust model) —
+`atc-audit` (`@atc-web/atc-service-core/audit`, deliberately unwired — see OBSERVABILITY.md's trust model) —
 still send neither
 `X-Request-Id` nor `traceparent` onward; the outbound headers to a job target are exactly
 `X-Scheduler-Job`, `X-Scheduler-Run`, `X-Scheduler-Attempt`, `X-Scheduler-Timestamp`,

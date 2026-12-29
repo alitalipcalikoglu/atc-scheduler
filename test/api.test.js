@@ -146,6 +146,7 @@ test('API: manual runs, run listing, cancel, and the worker end to end', async (
   assert.equal(typeof stats.runs.avgDurationMs24h, 'number');
   assert.deepEqual(stats.worker.sinceStart, { succeeded: 1, failed: 0, retried: 1, skipped: 0, cancelled: 0, autoDisabled: 0 });
   const metrics = await app.inject({ url: '/metrics', headers: bearer(READ_KEY) });
+  assert.match(metrics.body, /^audit_forward_refused_status 0$/m);
   assert.match(metrics.body, /scheduler_runs\{status="succeeded"\} 1\n/);
   assert.match(metrics.body, /scheduler_runs_finished_total\{status="succeeded"\} 1\n/);
   assert.match(metrics.body, /scheduler_attempts_retried_total 1\n/);
