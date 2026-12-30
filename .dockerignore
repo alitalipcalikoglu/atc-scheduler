@@ -6,3 +6,5 @@ test
 LICENSE
 ecosystem.config.cjs
 *.atc-tmp-*
+keys
+.git
