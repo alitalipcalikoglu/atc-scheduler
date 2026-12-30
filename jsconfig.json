@@ -4,6 +4,7 @@
     "module": "nodenext",
     "moduleResolution": "nodenext",
     "checkJs": true,
+    "maxNodeModuleJsDepth": 5,
     "strict": true,
     "noEmit": true,
     "skipLibCheck": true
