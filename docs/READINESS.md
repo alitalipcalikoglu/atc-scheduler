@@ -373,7 +373,7 @@ requests, under its own field name).
 directly by an untrusted client), so it accepts and logs any
 `X-Request-Id` of up to 128 characters a caller sends, in `src/http/scheduler-api.js`
 — this predates the current architecture review and is not new. It also parses an inbound
-`traceparent` via `@atc-web/atc-service-core`'s `registerRequestContext`, trust-gated on `TRUST_PROXY`
+`traceparent` via `@atc-web/atc-service-core`'s `registerRequestContext`, trust-gated on `TRUST_PROXY_HOPS`
 (same boundary as `X-Forwarded-*`): trusted, the caller's trace-id is continued with a fresh
 span-id; untrusted or malformed, a fresh trace is started. Both `traceId`/`spanId` are logged on
 every request line — see [OBSERVABILITY.md](../../atc-stack/docs/OBSERVABILITY.md). `atc-scheduler`'s own

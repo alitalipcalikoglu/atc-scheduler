@@ -17,7 +17,7 @@
  * @property {number} port
  * @property {string} host
  * @property {string} logLevel
- * @property {boolean} trustProxy
+ * @property {number} trustProxyHops  Reverse proxies in front of this service; 0 = none.
  * @property {{ certPath: string, keyPath: string }|null} tls
  * @property {number} auditDrainMs  Budget for delivering the audit backlog at shutdown (`AUDIT_DRAIN_MS`).
  * @property {{ url: string, apiKey: string }|null} audit   Audit service to forward events to; null = off.

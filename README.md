@@ -42,7 +42,7 @@ npm run typecheck
 - **Cancel** ends a queued or retrying run at once; a running run is asked to stop and its worker aborts the HTTP call (`cancelled`, never retried). **Pause-all** (`POST /v1/pause`, admin) stops every firing and claim in every process until resumed, with an optional `until`; late jobs follow their misfire policy on resume.
 - **Every call** carries `X-Scheduler-Job`, `X-Scheduler-Run`, `X-Scheduler-Attempt`, `X-Scheduler-Timestamp` and `X-Scheduler-Signature` (`t=<unix>,v2=HMAC-SHA256(SIGNING_SECRET, "<t>.<METHOD>\n<path?query>\n<body>")`, so a captured signature is bound to one route). Only `2xx` is success; redirects are not followed.
 - **Retries**: `5xx`, `408`, `425`, `429`, timeouts, connection and DNS errors retry with `backoffSec × 2^(n-1)` (capped) spread by ±20 % jitter so a burst of failures does not retry in one burst; other `4xx`, `3xx` and blocked targets fail at once. Attempts interrupted by a restart are retried; a run whose outcome could not be recorded (database busy) keeps its lease and is reclaimed as `lease expired`. One job's firing error never stops the other due jobs of that pass.
-- **Outbound safety**: `https://` only unless `TARGET_ALLOW_HTTP`; hosts allowlisted with `TARGET_ALLOWED_HOSTS`; private and loopback addresses blocked unless `TARGET_ALLOW_PRIVATE` (which requires the allowlist); the resolved address is pinned for the connection.
+- **Outbound safety**: `https://` only unless `TARGET_ALLOW_HTTP`; hosts allowlisted with `TARGET_ALLOWED_HOSTS`; private and loopback addresses blocked unless `TARGET_ALLOW_PRIVATE` (which requires the allowlist), link-local and cloud metadata addresses always; the resolved address is pinned for the connection.
 - **Missed firings** while the process was down or paused are one misfire per job, handled by its `misfire` policy (by default one run for the first missed slot); the run's `scheduledFor` shows the slot.
 
 ## Boundaries
@@ -98,6 +98,8 @@ Scenario walkthroughs for every feature live in [examples/](examples/README.md),
 ## Configuration
 
 All settings come from environment variables and are validated at startup. See [.env.example](.env.example). Required: `SCHEDULER_API_KEYS`, `SIGNING_SECRET`.
+
+`TRUST_PROXY_HOPS` (default `0`) is the number of reverse proxies in front of this service that append to `X-Forwarded-For`; the client address is the entry the outermost of them added, and the socket's own address when the header has fewer entries. Behind atc-gateway that is `1` plus the gateway's own `TRUST_PROXY_HOPS`. The former `TRUST_PROXY` is refused at startup.
 
 Firing policies: `MISFIRE_THRESHOLD_MS` (default `60000`) is how late a firing may be before it counts as a misfire; `MAX_CATCH_UP` (default `10`) caps the runs one `catch_up` misfire queues; `DEFAULT_DISABLE_AFTER_FAILURES` (default `0`, off) is the `disableAfterFailures` of jobs that do not set one. The pause switch needs a key with the `admin` role.
 
@@ -194,7 +196,7 @@ Every request already gets a `reqId` (the inbound `X-Request-Id`, replaced when 
 the caller sends none), redacted `Authorization` headers in logs, and structured run-outcome log
 lines from the worker (`job`, `run`, `attempt`, `status`, `httpStatus`, `durationMs`,
 `nextAttemptAt`). `atc-scheduler` also parses an inbound `traceparent`, trusted only when
-`TRUST_PROXY=true` — the caller's trace-id is continued with a fresh span-id, both logged as
+`TRUST_PROXY_HOPS` is above 0 — the caller's trace-id is continued with a fresh span-id, both logged as
 `traceId`/`spanId` via `@atc-web/atc-service-core`'s `registerRequestContext`. Its own outbound calls
 (to job targets and to `atc-audit`) remain external/operator-configured and do not propagate
 `X-Request-Id` or `traceparent` onward — see [OBSERVABILITY.md](../atc-stack/docs/OBSERVABILITY.md).
