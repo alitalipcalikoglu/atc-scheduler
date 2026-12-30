@@ -70,8 +70,8 @@ export class Worker {
 
   /**
    * Abort the HTTP call of a run this process is executing (the API calls it right after marking
-   * the run `cancel_requested`, so an in-process cancel does not wait for the next heartbeat).
-   * Returns false when the run is not in flight here; another process's heartbeat picks it up.
+   * the run `cancel_requested`, so an in-process cancel does not wait for the next pass).
+   * Returns false when the run is not in flight here; the process that owns it finds the request at its next pass.
    * @param {number} id
    */
   abortRun(id) {
@@ -79,6 +79,11 @@ export class Worker {
     if (!c) return false;
     c.abort();
     return true;
+  }
+
+  /** Abort the calls whose runs were asked to stop: by a firing under `overlap: replace`, or by a process that has no hold on the call. */
+  #answerCancels() {
+    for (const [id, control] of this.controllers) if (!control.signal.aborted && this.runs.cancelRequested(id)) control.abort();
   }
 
   start() {
@@ -151,6 +156,7 @@ export class Worker {
     this.presence.beat(now);
     this.#reclaimStale();
     this.#maintenance(now);
+    this.#answerCancels();
     if (!this.claiming) return 0;
     // Paused: nothing fires and nothing new is claimed; in-flight calls finish. Due jobs pile up
     // behind their pointer and follow their misfire policy once the pause is lifted.
@@ -160,6 +166,7 @@ export class Worker {
       if (run.status === 'skipped') { this.counters.skipped++; this.log.warn({ job: run.job_name, run: run.id, reason: run.error }, 'firing skipped'); }
       else if (run.error) this.log.warn({ job: run.job_name, run: run.id, note: run.error }, 'firing queued with a note');
     }
+    if (fired.length) this.#answerCancels();
     const free = this.options.concurrency - this.inFlight.size;
     if (free <= 0) return 0;
     const claimed = this.runs.claim(now, free, this.options.leaseMs);
@@ -202,7 +209,7 @@ export class Worker {
       try {
         const ok = this.runs.heartbeat(run.id, ownerToken, this.now(), this.options.leaseMs);
         if (!ok) this.log.warn({ job: run.job_name, run: run.id }, 'heartbeat found the lease already reassigned; ownership lost mid-call');
-        // An operator's cancel from another process arrives through the row; this process answers it here.
+        // While stop() drains there are no more passes to answer a cancel.
         if (!control.signal.aborted && this.runs.cancelRequested(run.id)) control.abort();
       } catch (err) {
         this.log.warn({ err, job: run.job_name, run: run.id }, 'heartbeat failed; retried at the next beat');

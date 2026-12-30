@@ -48,7 +48,7 @@ Schema (`Database.MIGRATIONS[0]`):
   `owner_token` (the fencing token of whoever currently holds the lease; null when not `running`)
   and `lease_until` (ms since epoch; null when not `running`, or a pre-Stage-6 leftover row), and
   since migration 4 `cancel_requested` (an operator's cancel of a running run, answered by the
-  owning worker's heartbeat).
+  owning worker at its next pass, `POLL_MS`).
   Indexes: `runs_job` (history lookups), `runs_due` (partial, the claim query), `runs_active`
   (partial, the overlap check), `runs_status`, `runs_created` (retention purge), `runs_lease`
   (partial, the reclaim sweep).

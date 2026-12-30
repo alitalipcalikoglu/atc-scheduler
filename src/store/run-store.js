@@ -179,7 +179,7 @@ export class RunStore {
 
   /**
    * Ask the worker that owns a running run to abort its call. The row stays `running` until that
-   * worker records the `cancelled` outcome (at once in-process; within a heartbeat from another process).
+   * worker records the `cancelled` outcome (at once in-process, otherwise at its next pass).
    * @param {number} id
    */
   requestCancel(id) {

@@ -209,7 +209,7 @@ export class JobService {
    * A firing more than `MISFIRE_THRESHOLD_MS` past its time (the worker was down or paused) is a
    * misfire and follows the job's `misfire` policy: `fire_now` fires once now, `skip` records one
    * `skipped` run and moves on, `catch_up` queues one run per missed occurrence up to `MAX_CATCH_UP`
-   * (the rest are dropped and counted in the first run's error text). Catch-up runs always queue:
+   * (the rest are dropped, which the first run's error text says). Catch-up runs always queue:
    * they are the backlog, and `maxConcurrency` paces them. Every other firing follows the `overlap`
    * policy: `skip` records a `skipped` run while the previous one is active, `queue` queues behind
    * it, `replace` cancels queued runs and asks the running one to stop, then queues.
@@ -233,12 +233,13 @@ export class JobService {
         runs.push(this.#record(job, 'schedule', scheduledFor, `misfire: skipped, ${Math.round((now - scheduledFor) / 1000)} s late`, now));
       } else if (late && job.misfire === 'catch_up') {
         /** @type {number[]} */
-        const missed = [];
-        for (let t = /** @type {number|null} */ (base); t !== null && t <= now; t = ScheduleRule.next(schedule, t)) missed.push(t);
-        const kept = missed.slice(0, this.options.maxCatchUp);
-        const dropped = missed.length - kept.length;
-        kept.forEach((t, i) => runs.push(this.#queue(job, 'schedule', t, now, dropped && i === 0 ? `misfire: ${missed.length} occurrences missed, ${dropped} dropped beyond MAX_CATCH_UP` : null)));
+        const kept = [];
+        // One look past the last kept occurrence says whether any is dropped; how many is not worth a walk over the whole outage.
+        let t = /** @type {number|null} */ (base);
+        for (; t !== null && t <= now && kept.length < this.options.maxCatchUp; t = ScheduleRule.next(schedule, t)) kept.push(t);
         lastBase = kept[kept.length - 1];
+        const note = t !== null && t <= now ? `misfire: more than ${kept.length} occurrences missed, those after ${new Date(lastBase).toISOString()} dropped (MAX_CATCH_UP)` : null;
+        kept.forEach((at, i) => runs.push(this.#queue(job, 'schedule', at, now, i === 0 ? note : null)));
       } else {
         runs.push(this.#enqueue(job, 'schedule', scheduledFor, now));
       }
@@ -362,7 +363,7 @@ export class JobService {
   /**
    * Cancel a run. Queued and retrying runs end `cancelled` at once; a running one is asked to stop
    * (`cancelRequested`), and the worker that owns it aborts the HTTP call and records `cancelled`
-   * (in the same process at once, from another process within one heartbeat). Finished runs are refused.
+   * (in the same process at once, from another process at its next pass, `POLL_MS`). Finished runs are refused.
    * @param {number} id
    * @param {number} [now]
    */

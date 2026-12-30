@@ -26,7 +26,7 @@ A firing is a misfire when its time passed by more than `MISFIRE_THRESHOLD_MS` (
 |---|---|---|
 | `fire_now` (default) | One run now; `scheduledFor` is the first missed slot. The schedule continues from now | "Run it, late is better than never": reports, syncs |
 | `skip` | One `skipped` run with `error: "misfire: skipped, 7200 s late"`; the schedule continues from now | Things that only make sense at their time: a 09:00 reminder |
-| `catch_up` | One `pending` run per missed occurrence, oldest first, up to `MAX_CATCH_UP` (default 10). More than that: the rest are dropped and the first run's `error` notes it (`misfire: 14 occurrences missed, 4 dropped beyond MAX_CATCH_UP`) | Per-slot work where every slot matters: hourly aggregation whose receiver reads `scheduledFor` |
+| `catch_up` | One `pending` run per missed occurrence, oldest first, up to `MAX_CATCH_UP` (default 10). More than that: the rest are dropped and the first run's `error` notes it (`misfire: more than 10 occurrences missed, those after 2026-09-17T14:00:00.000Z dropped (MAX_CATCH_UP)`) | Per-slot work where every slot matters: hourly aggregation whose receiver reads `scheduledFor` |
 
 Catch-up runs always queue, whatever the overlap policy: they are the backlog, and `maxConcurrency` paces them (with the default 1 they run one after another).
 
@@ -36,7 +36,7 @@ Catch-up runs always queue, whatever the overlap policy: they are the backlog, a
 |---|---|---|
 | `skip` (default) | A `skipped` run is recorded with `error: "previous run still active"`; nothing queues | `409 RUN_ACTIVE` |
 | `queue` | The run is queued behind the active one and starts when a slot is free | queues |
-| `replace` | Queued and retrying runs of the job are cancelled (`error: "replaced by a newer firing"`), the running one is asked to stop (its worker aborts the call and records `cancelled`), then the new run is queued. The new run's `error` notes what it replaced | replaces |
+| `replace` | Queued and retrying runs of the job are cancelled (`error: "replaced by a newer firing"`), the running one is asked to stop (its worker aborts the call within `POLL_MS` and records `cancelled`), then the new run is queued. The new run's `error` notes what it replaced | replaces |
 
 `replace` suits "latest state wins" work: a cache refresh that is already stale by the time the next one is due. `queue` suits work that must not be lost but may run late. Watch `scheduler_runs{status="pending"}` with `queue`: a target that is slower than the schedule grows the queue without bound until `minIntervalSec` or a slower cron catches up.
 

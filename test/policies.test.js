@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { test } from 'node:test';
 import { JobService } from '../src/domain/job-service.js';
+import { ScheduleRule } from '../src/domain/schedule.js';
 import { SchedulerError } from '../src/domain/errors.js';
 import { OPS_KEY, READ_KEY, RW_KEY, bearer, buildApp, targetServer, testService } from './helpers.js';
 
@@ -42,8 +43,44 @@ test('misfire: fire_now fires once, skip records a skipped run, catch_up queues 
   assert.deepEqual(by('skip').map((r) => [r.status, r.error]), [['skipped', 'misfire: skipped, 13200 s late']]);
   assert.equal(jobs.get('skip')?.last_status, 'skipped');
   assert.deepEqual(by('catch_up').map((r) => [r.status, iso(r.scheduled_for)]), [['pending', '2026-09-17T12:00:00.000Z'], ['pending', '2026-09-17T13:00:00.000Z'], ['pending', '2026-09-17T14:00:00.000Z']], 'three of four, oldest first');
-  assert.match(String(by('catch_up')[0].error), /4 occurrences missed, 1 dropped beyond MAX_CATCH_UP/);
+  assert.match(String(by('catch_up')[0].error), /^misfire: more than 3 occurrences missed, those after 2026-09-17T14:00:00\.000Z dropped \(MAX_CATCH_UP\)$/);
   for (const name of ['fire_now', 'skip', 'catch_up']) assert.equal(iso(jobs.get(name)?.next_run_at ?? null), '2026-09-17T16:00:00.000Z', `${name}: pointer moved past now`);
+});
+
+test('regression: catch_up works out no more occurrences than it queues, however long the outage', (t) => {
+  const { service, clock } = testService({ MAX_CATCH_UP: '3' });
+  service.create({ name: 'min', schedule: { cron: '* * * * *' }, target, misfire: 'catch_up' }, 'console', T0);
+  clock.advance(30 * 86_400_000);
+  const next = t.mock.method(ScheduleRule, 'next');
+  assert.equal(service.fireDue(clock.now()).length, 3);
+  assert.ok(next.mock.callCount() <= 5, `${next.mock.callCount()} occurrences computed`);
+});
+
+test('regression: replace stops the running call at the next pass, for a firing and for a request from another process', async () => {
+  const { service, worker, runs, clock } = testService({ LEASE_MS: '300000', HEARTBEAT_MS: '60000' });
+  let calls = 0;
+  worker.caller = /** @type {any} */ ({ call: (/** @type {{ signal: AbortSignal }} */ { signal }) => {
+    calls++;
+    return new Promise((_res, rej) => { signal.addEventListener('abort', () => rej(Object.assign(new Error('x'), { code: 'CANCELLED' }))); });
+  } });
+  const settle = () => new Promise((r) => { setImmediate(r); });
+  service.create({ name: 'r', schedule: { cron: '* * * * *' }, target, overlap: 'replace' }, 'console', clock.now());
+  const first = service.trigger('r', clock.now());
+  void worker.tick(clock.now());
+  await settle();
+  assert.deepEqual([calls, runs.get(first.id)?.status], [1, 'running']);
+  clock.advance(61_000);
+  void worker.tick(clock.now());
+  await settle();
+  assert.equal(runs.get(first.id)?.status, 'cancelled', 'the firing that replaces it aborts it in the same pass');
+  void worker.tick(clock.now());
+  await settle();
+  const [second] = runs.list({ jobName: 'r', status: 'running' }, { limit: 1 });
+  assert.equal(calls, 2);
+  runs.requestCancel(second.id);
+  worker.stopClaiming();
+  await worker.tick(clock.now());
+  assert.equal(runs.get(second.id)?.status, 'cancelled', 'also while nothing new is claimed');
 });
 
 test('overlap: queue stacks runs behind the active one, replace cancels queued runs and asks the running one to stop; manual triggers follow the same policy', () => {
@@ -127,7 +164,7 @@ test('auto-disable: after disableAfterFailures failed runs in a row the job disa
   assert.deepEqual([job.enabled, job.consecutive_failures, job.disabled_reason, job.next_run_at !== null], [1, 0, null, true]);
 });
 
-test('cancel in flight: the API aborts the HTTP call of a running run; another process\'s cancel arrives through the heartbeat', async (t) => {
+test('cancel in flight: the API aborts the HTTP call of a running run; another process\'s cancel arrives through the row', async (t) => {
   const srv = await targetServer(() => ({ status: 200, delayMs: 1_500 }));
   t.after(srv.close);
   const { app, service, worker, runs, clock } = await buildApp({ HEARTBEAT_MS: '250', LEASE_MS: '2000' });
@@ -148,7 +185,7 @@ test('cancel in flight: the API aborts the HTTP call of a running run; another p
   assert.equal(worker.counters.cancelled, 1);
   res = await app.inject({ method: 'POST', url: `/v1/runs/${a.public_id}/cancel`, headers: bearer(RW_KEY) });
   assert.deepEqual([res.statusCode, json(res).error.code], [409, 'RUN_NOT_CANCELLABLE']);
-  // cross-process: only the row is marked (no in-process abort); the heartbeat notices within HEARTBEAT_MS
+  // cross-process: only the row is marked (no in-process abort); without a loop here, the heartbeat notices within HEARTBEAT_MS
   const b = service.trigger('slow', clock.now());
   const pass2 = worker.tick();
   await sleep(100);

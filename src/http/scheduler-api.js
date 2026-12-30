@@ -178,7 +178,7 @@ export class SchedulerApi {
     api.post('/runs/:id/cancel', { config: { idempotent: true, audit: AuditClient.route('atc-scheduler.run.cancel', (r) => ({ type: 'run', id: /** @type {any} */ (r.params).id }), (_r, b) => ({ status: b?.run?.status })) }, ...write, schema: { params: Schemas.idParams } }, async (request) => {
       const internal = id(request);
       const row = s.cancelRun(internal);
-      // In-process worker: abort the call now instead of waiting for its next heartbeat.
+      // In-process worker: abort the call now instead of waiting for its next pass.
       if (row.status === 'running') this.worker?.abortRun(internal);
       return { run: Views.run(row) };
     });
