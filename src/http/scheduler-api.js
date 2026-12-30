@@ -55,7 +55,7 @@ export class SchedulerApi {
    * @param {string} deps.version
    * @param {import('../types.js').Logger} [deps.logger]
    * @param {import('@atc-web/atc-service-core/audit').AuditClient} [deps.audit]
-   * @param {import('../events/event-publisher.js').EventPublisher} [deps.publisher]
+   * @param {import('@atc-web/atc-service-core/events').EventPublisher} [deps.publisher]
    * @param {() => number} [deps.now]
    */
   constructor({ config, audit, publisher, service, jobs, runs, presence, worker, db, version, logger, now = Date.now }) {

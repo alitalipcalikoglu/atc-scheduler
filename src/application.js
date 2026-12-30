@@ -1,5 +1,6 @@
 import { Config } from './config.js';
 import { AuditClient } from '@atc-web/atc-service-core/audit';
+import { EventPublisher } from '@atc-web/atc-service-core/events';
 import { Lifecycle } from '@atc-web/atc-service-core/lifecycle';
 import { Database } from './db.js';
 import { JobService } from './domain/job-service.js';
@@ -14,7 +15,6 @@ import { JobStore } from './store/job-store.js';
 import { RunStore } from './store/run-store.js';
 import { StateStore } from './store/state-store.js';
 import { Worker } from './worker.js';
-import { EventPublisher } from './events/event-publisher.js';
 
 /** @typedef {'combined'|'api'|'worker'} Role */
 

@@ -1,7 +1,7 @@
 # Events
 
 ```bash
-WEBHOOK_OUT_URL=http://webhook-out.internal:3009
+WEBHOOK_OUT_URL=https://webhook-out.example.com
 WEBHOOK_OUT_API_KEY=<a webhook-out key with the publish role>
 ```
 

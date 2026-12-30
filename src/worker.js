@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises';
+import { EventPublisher } from '@atc-web/atc-service-core/events';
 import { JobService } from './domain/job-service.js';
-import { EventPublisher } from './events/event-publisher.js';
 
 /** @typedef {import('./types.js').RunRow} RunRow */
 /** @typedef {import('./types.js').Attempt} Attempt */
