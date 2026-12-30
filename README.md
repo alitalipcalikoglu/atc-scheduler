@@ -99,7 +99,7 @@ Scenario walkthroughs for every feature live in [examples/](examples/README.md),
 
 All settings come from environment variables and are validated at startup. See [.env.example](.env.example). Required: `SCHEDULER_API_KEYS`, `SIGNING_SECRET`.
 
-`TRUST_PROXY_HOPS` (default `0`) is the number of reverse proxies in front of this service that append to `X-Forwarded-For`; the client address is the entry the outermost of them added, and the socket's own address when the header has fewer entries. Behind atc-gateway that is `1` plus the gateway's own `TRUST_PROXY_HOPS`. The former `TRUST_PROXY` is refused at startup.
+`TRUSTED_PROXIES` (default empty) lists the reverse proxies whose `X-Forwarded-*` headers count: addresses and CIDR ranges, IPv4 and IPv6, comma separated, no host names. From a listed peer the client is the first address in `X-Forwarded-For`, from the right, that is not listed; the forwarding headers of any other peer are ignored and its socket address counts, so the service may be reachable directly and through a proxy. Behind atc-gateway list the address the gateway connects from (`127.0.0.1,::1` on one host, the container's fixed address in a Compose network), nothing in front of it, and never a range clients connect from. An unusable entry, or a leftover `TRUST_PROXY` or `TRUST_PROXY_HOPS`, stops the start.
 
 Firing policies: `MISFIRE_THRESHOLD_MS` (default `60000`) is how late a firing may be before it counts as a misfire; `MAX_CATCH_UP` (default `10`) caps the runs one `catch_up` misfire queues; `DEFAULT_DISABLE_AFTER_FAILURES` (default `0`, off) is the `disableAfterFailures` of jobs that do not set one. The pause switch needs a key with the `admin` role.
 
@@ -195,8 +195,8 @@ every guarantee this design needs; the topology limit is one host, not one proce
 Every request already gets a `reqId` (the inbound `X-Request-Id`, replaced when over 128 characters and generated when
 the caller sends none), redacted `Authorization` headers in logs, and structured run-outcome log
 lines from the worker (`job`, `run`, `attempt`, `status`, `httpStatus`, `durationMs`,
-`nextAttemptAt`). `atc-scheduler` also parses an inbound `traceparent`, trusted only when
-`TRUST_PROXY_HOPS` is above 0 — the caller's trace-id is continued with a fresh span-id, both logged as
+`nextAttemptAt`). `atc-scheduler` also parses an inbound `traceparent`, trusted only from one
+of the `TRUSTED_PROXIES` — the caller's trace-id is continued with a fresh span-id, both logged as
 `traceId`/`spanId` via `@atc-web/atc-service-core`'s `registerRequestContext`. Its own outbound calls
 (to job targets and to `atc-audit`) remain external/operator-configured and do not propagate
 `X-Request-Id` or `traceparent` onward — see [OBSERVABILITY.md](../atc-stack/docs/OBSERVABILITY.md).
