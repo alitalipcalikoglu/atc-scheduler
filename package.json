@@ -1,6 +1,6 @@
 {
   "name": "@atc-web/atc-scheduler",
-  "version": "1.49.1",
+  "version": "1.50.0",
   "private": true,
   "description": "Cron and one-shot job scheduler: signed HTTP calls to your services, retries with backoff, run history, timezone-aware schedules",
   "license": "MIT",
@@ -22,7 +22,7 @@
     "typecheck": "tsc -p jsconfig.json"
   },
   "dependencies": {
-    "@atc-web/atc-service-core": "github:alitalipcalikoglu/atc-service-core#513a71da5869424033248a1a9ce6c5496bade274",
+    "@atc-web/atc-service-core": "github:alitalipcalikoglu/atc-service-core#v1.50.0",
     "@fastify/rate-limit": "11.3.1",
     "fastify": "5.12.10"
   },
