@@ -8,7 +8,7 @@ const iso = (/** @type {number|null} */ t) => (t === null ? null : new Date(t).t
 test('Worker: successful call carries signature, run headers, bearer token and body', async (t) => {
   const target = await targetServer(() => ({ status: 200, body: '{"received":true}' }));
   t.after(target.close);
-  const { service, worker, runs, jobs, clock } = testService();
+  const { service, worker, runs, jobs, clock } = testService({ TARGET_KEYS: `flags:${FLAGS_TOKEN}@${target.url}` });
   service.create({ name: 'sync', schedule: { cron: '* * * * *' }, target: { url: `${target.url}/v1/flags/x/envs/prod`, method: 'PATCH', headers: { 'X-Tenant': 'a' }, body: { enabled: true } }, targetKey: 'flags' }, 'console', clock.now());
   const run = service.trigger('sync', clock.now());
   await worker.tick();
@@ -115,12 +115,15 @@ test('Worker: non-retryable status fails at once; exhausted retries fail', async
 test('Worker: timeouts and unreachable hosts are retryable; blocked targets are not', async (t) => {
   const target = await targetServer(() => ({ status: 200, delayMs: 400 }));
   t.after(target.close);
-  const { service, worker, runs, clock, config } = testService();
+  const { service, worker, runs, clock, config } = testService({ TARGET_KEYS: `flags:${FLAGS_TOKEN}@${target.url},moved:${FLAGS_TOKEN}@${target.url}` });
   service.create({ name: 'slow', schedule: { cron: '* * * * *' }, target: { url: `${target.url}/slow` }, timeoutMs: 1000 }, 'console', clock.now());
   // Shorten the stored timeout below the server delay; the API minimum is 1000 ms.
   service.jobs.update({ .../** @type {any} */ (service.jobs.get('slow')), timeout_ms: 100 });
   service.create({ name: 'down', schedule: { cron: '* * * * *' }, target: { url: 'http://127.0.0.1:9/x' } }, 'console', clock.now());
   service.create({ name: 'blocked', schedule: { cron: '* * * * *' }, target: { url: `${target.url}/x` }, targetKey: 'flags' }, 'console', clock.now());
+  service.create({ name: 'moved', schedule: { cron: '* * * * *' }, target: { url: `${target.url}/x` }, targetKey: 'moved' }, 'console', clock.now());
+  config.targetKeys.set('moved', { secret: FLAGS_TOKEN, origins: ['https://api.example'] }); // bound elsewhere after the job was saved
+  const moved = service.trigger('moved', clock.now());
   config.targetKeys.delete('flags'); // key removed from the environment after the job was saved
   const slow = service.trigger('slow', clock.now());
   const down = service.trigger('down', clock.now());
@@ -132,6 +135,9 @@ test('Worker: timeouts and unreachable hosts are retryable; blocked targets are 
   assert.match(String(runs.get(down.id)?.error), /ECONNREFUSED/);
   assert.equal(runs.get(blocked.id)?.status, 'failed', 'missing target key cannot heal by retrying');
   assert.match(String(runs.get(blocked.id)?.error), /target key "flags" is not configured/);
+  assert.equal(runs.get(moved.id)?.status, 'failed');
+  assert.match(String(runs.get(moved.id)?.error), /target key "moved" may not be sent to http:\/\/127/);
+  assert.ok(target.received.every((r) => r.headers.authorization === undefined), 'the token never left');
 });
 
 test('Worker: scheduled firings, overlap skip, concurrency and recovery after a crash', async (t) => {

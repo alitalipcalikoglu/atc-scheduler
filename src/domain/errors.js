@@ -14,6 +14,7 @@ export class SchedulerError extends Error {
     INVALID_POLICY: 400,
     INVALID_PAUSE: 400,
     UNKNOWN_TARGET_KEY: 400,
+    TARGET_KEY_MISMATCH: 400,
     BODY_TOO_LARGE: 413,
     FORBIDDEN: 403,
   };

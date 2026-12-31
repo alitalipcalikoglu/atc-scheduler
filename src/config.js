@@ -3,6 +3,7 @@ import { ConfigError, EnvReader, parseApiKeys, parseAudit, parseTarget, parseTru
 import { WebhookOutClient } from '@atc-web/atc-service-core/events';
 import { CronExpression } from './domain/cron.js';
 
+/** @typedef {import('./types.js').TargetKey} TargetKey */
 /** @typedef {import('./types.js').ApiKey} ApiKey */
 /** @typedef {import('./types.js').KeyRole} KeyRole */
 
@@ -150,21 +151,31 @@ export class Config {
   }
 
   /**
-   * Parse `name:secret,…`: bearer tokens for the services jobs call. A job names one; the secret
-   * itself never leaves the process environment.
+   * Parse `name:secret@origin[+origin…],…`: bearer tokens for the services jobs call, each with the
+   * only places it may be sent to. A job names one; the secret itself never leaves the process
+   * environment, and whoever may write jobs cannot have it sent elsewhere.
    * @param {string} raw
+   * @returns {Map<string, TargetKey>}
    */
   static #parseTargetKeys(raw) {
-    /** @type {Map<string, string>} */
+    /** @type {Map<string, TargetKey>} */
     const keys = new Map();
     for (const entry of raw.split(',').map((s) => s.trim()).filter(Boolean)) {
       const i = entry.indexOf(':');
       const name = i === -1 ? entry : entry.slice(0, i);
-      const secret = i === -1 ? '' : entry.slice(i + 1);
+      const rest = i === -1 ? '' : entry.slice(i + 1);
+      const at = rest.search(/@https?:\/\//);
+      const secret = at === -1 ? rest : rest.slice(0, at);
       if (!Config.ID_PATTERN.test(name)) throw new ConfigError(`TARGET_KEYS name "${name}" must match [A-Za-z0-9_-]{1,64}`);
       if (secret.length < 16) throw new ConfigError(`TARGET_KEYS secret for "${name}" must be at least 16 characters`);
       if (keys.has(name)) throw new ConfigError(`TARGET_KEYS name "${name}" is listed twice`);
-      keys.set(name, secret);
+      if (at === -1) throw new ConfigError(`TARGET_KEYS entry "${name}" must end with where the key may be sent, e.g. ${name}:<secret>@https://api.example`);
+      const origins = rest.slice(at + 1).split('+').map((o) => {
+        const url = URL.canParse(o) ? new URL(o) : null;
+        if (!url || !/^https?:$/.test(url.protocol) || url.username || url.password || url.pathname !== '/' || url.search || url.hash) throw new ConfigError(`TARGET_KEYS entry "${name}": every place must be an origin (scheme, host and port, no path)`);
+        return url.origin;
+      });
+      keys.set(name, { secret, origins });
     }
     return keys;
   }

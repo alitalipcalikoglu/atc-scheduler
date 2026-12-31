@@ -74,7 +74,7 @@ Errors are JSON: `{ "error": { "code", "message", "details?" } }`.
 | GET | `/v1/stats` | read | Pause flag, job counts (incl. auto-disabled), runs by status (all time and 24 h), top failures, worker state. |
 | GET | `/metrics` | read | Prometheus text. |
 
-Error codes: `VALIDATION_FAILED`, `INVALID_SCHEDULE`, `INVALID_TARGET`, `INVALID_POLICY`, `INVALID_PAUSE`, `UNKNOWN_TARGET_KEY` (400); `UNAUTHORIZED` (401); `FORBIDDEN` (403); `JOB_NOT_FOUND`, `RUN_NOT_FOUND`, `NOT_FOUND` (404); `JOB_EXISTS`, `RUN_ACTIVE`, `RUN_NOT_CANCELLABLE`, `IDEMPOTENCY_MISMATCH`, `IDEMPOTENCY_IN_PROGRESS` (409); `BODY_TOO_LARGE` (413); `RATE_LIMITED` (429). Full contract: [openapi.yaml](openapi.yaml).
+Error codes: `VALIDATION_FAILED`, `INVALID_SCHEDULE`, `INVALID_TARGET`, `INVALID_POLICY`, `INVALID_PAUSE`, `UNKNOWN_TARGET_KEY`, `TARGET_KEY_MISMATCH` (400); `UNAUTHORIZED` (401); `FORBIDDEN` (403); `JOB_NOT_FOUND`, `RUN_NOT_FOUND`, `NOT_FOUND` (404); `JOB_EXISTS`, `RUN_ACTIVE`, `RUN_NOT_CANCELLABLE`, `IDEMPOTENCY_MISMATCH`, `IDEMPOTENCY_IN_PROGRESS` (409); `BODY_TOO_LARGE` (413); `RATE_LIMITED` (429). Full contract: [openapi.yaml](openapi.yaml).
 
 ### A job in one request
 
@@ -107,6 +107,7 @@ Shutdown budget: `AUDIT_DRAIN_MS` (default `5000`, at most `60000`; `30s` and th
 
 ## Breaking changes
 
+- **1.50: every `TARGET_KEYS` entry names where it may be sent** (`name:secret@https://host:port`); startup refuses one without, and `npm run setup` of atc-stack writes its own. Jobs that send a key to another address of the same service (`localhost` for `127.0.0.1`) fail until the target or the entry is changed. A cron day field that starts with `*` and has a step (`*/2`) now has to match together with the other day field. `jitterSec` delays by at most half the way to the next occurrence.
 - **1.38: retry jitter is two-sided and the console key needs `admin`.** Retry delays are now spread by ±20 % around `backoffSec × 2^(n-1)` instead of 0..+20 % on top of it, so the first retry of a 30 s policy lands between 24 s and 36 s. The pause-all switch (`POST`/`DELETE /v1/pause`) is the first `admin`-only route; give the console's key the `admin` role (atc-stack does so on `npm run setup`). Jobs created before 1.38 keep today's behaviour through the policy defaults (`misfire: fire_now`, `overlap: skip`, `maxConcurrency: 1`, no spacing, no jitter, no auto-disable).
 
 - **1.34: signatures bind method and path.** `X-Scheduler-Signature` tags are now `v2 = HMAC-SHA256(SIGNING_SECRET, "<t>.<METHOD>\n<path?query>\n<body>")` instead of `v1` over the body alone, so a signature captured on one route cannot be replayed against another route of the same receiver within the 300 s window. Receivers that verify must include the method (upper case) and the request path with its query string, see [examples/receiving-calls.md](examples/receiving-calls.md); a receiver still checking `v1` rejects every call until it is updated. `SIGNING_SECRET` itself is unchanged.
@@ -115,7 +116,7 @@ Shutdown budget: `AUDIT_DRAIN_MS` (default `5000`, at most `60000`; `30s` and th
 
 - **At-least-once execution, not exactly-once.** If the target returns `2xx` but this process dies before the run's local `succeeded` state commits, the same run is retried and the target gets the same request again — do not assume the target sees each run only once. `X-Scheduler-Run` is the run row's own id and stays identical across every retry attempt of that run (only `X-Scheduler-Attempt` changes); a target can use it as an idempotency/deduplication key, but nothing in this service verifies a target actually does so. Each separate firing of a job (a new scheduled tick or a manual `POST /v1/jobs/:name/run`) creates a new run with its own new `X-Scheduler-Run` — distinct from a retry of an existing run.
 - API keys compared in constant time; per-key rate limit; roles (`read` | `write` | `readwrite` | `admin`, the platform scheme) checked before body validation, so a key without the role gets `403 FORBIDDEN` first.
-- Bearer tokens for targets live only in `TARGET_KEYS`; jobs reference them by name and the API never returns them. Job headers may not set `Authorization`.
+- Bearer tokens for targets live only in `TARGET_KEYS` (`name:secret@origin[+origin]`) and are sent to their own origins only, checked when a job is saved and at every call; jobs reference them by name and the API never returns them. Job headers may not set `Authorization`.
 - SSRF guard on every call: scheme, host allowlist, credentials in URL, private/special address ranges (IPv4 and IPv6 including mapped and NAT64 forms), pinned address, no redirects, bounded response capture (1 KiB).
 - Every call is signed; receivers can verify origin without a shared API key.
 - Job definitions are validated when saved (schedule, target, headers, body size) so failures do not wait for the schedule.

@@ -24,7 +24,7 @@ export class HttpCaller {
    * @param {object} opts
    * @param {string} opts.signingSecret `SIGNING_SECRET`, the key of the request signature.
    * @param {NetGuard} opts.guard
-   * @param {Map<string, string>} opts.targetKeys
+   * @param {Map<string, import('../types.js').TargetKey>} opts.targetKeys  Checked again at every call: the configuration may have changed since the job was saved.
    * @param {() => number} [opts.now]
    */
   constructor({ signingSecret, guard, targetKeys, now = Date.now }) {
@@ -41,8 +41,10 @@ export class HttpCaller {
    * @returns {Promise<CallResult>} 2xx outcome; rejects with {@link CallError} otherwise.
    */
   async call({ job, run, attempt, target, targetKey, timeoutMs, signal }) {
-    const token = targetKey === null ? undefined : this.targetKeys.get(targetKey);
-    if (targetKey !== null && token === undefined) throw new CallError(`target key "${targetKey}" is not configured`, { retryable: false, code: 'UNKNOWN_TARGET_KEY' });
+    const key = targetKey === null ? undefined : this.targetKeys.get(targetKey);
+    if (targetKey !== null && key === undefined) throw new CallError(`target key "${targetKey}" is not configured`, { retryable: false, code: 'UNKNOWN_TARGET_KEY' });
+    if (key && !HttpCaller.allows(key, target.url)) throw new CallError(`target key "${targetKey}" may not be sent to ${new URL(target.url).origin}`, { retryable: false, code: 'TARGET_KEY_MISMATCH' });
+    const token = key?.secret;
     const hasBody = target.body !== undefined && target.method !== 'GET' && target.method !== 'DELETE';
     const body = hasBody ? JSON.stringify(target.body) : '';
     /** Built after the address lookup: the signature carries the time of sending. @param {import('@atc-web/atc-service-core/http').VettedTarget} vetted */
@@ -62,6 +64,11 @@ export class HttpCaller {
       };
     };
     return new OutboundCall({ timeoutMs, label: 'target', signal }).send(this.guard, target.url, { method: target.method, headers, body });
+  }
+
+  /** Whether `url` is one of the places a target key may be sent to. @param {import('../types.js').TargetKey} key @param {string} url */
+  static allows(key, url) {
+    return key.origins.includes(new URL(url).origin);
   }
 
   /** Whether a failed call with this status may succeed later. @param {number} status */

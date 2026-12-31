@@ -25,7 +25,7 @@ Redirects are not followed; a `3xx` answer is a failure.
 Targets that need an API key get it from the process environment, never from the job:
 
 ```env
-TARGET_KEYS=flags:3f9a…,notify:71cc…,reports:b02e…
+TARGET_KEYS=atc-flags:3f9a…@https://flags.internal,atc-notify:71cc…@https://notify.internal,reports:b02e…@https://reports.example+https://reports-dr.example:8443
 ```
 
 ```json
@@ -33,6 +33,8 @@ TARGET_KEYS=flags:3f9a…,notify:71cc…,reports:b02e…
 ```
 
 The call carries `Authorization: Bearer 3f9a…`. The secret is not stored in the database, does not appear in any response, and rotating it is an `.env` change plus restart. `GET /v1/target-keys` lists the names (never the values) so a console can offer a picker.
+
+Each entry is `name:secret@origin`, more origins joined with `+`. An origin is scheme, host and port, compared exactly: no subdomains, no path. The key goes nowhere else: a job whose target is another place is refused when it is saved (`400 TARGET_KEY_MISMATCH`), and a saved job whose key was bound elsewhere since fails permanently without sending it. So somebody who may write jobs can use a key but cannot have it delivered to a host of their own. Startup refuses an entry without an origin.
 
 Setting `targetKey` to a name that is not configured fails at save time (`400 UNKNOWN_TARGET_KEY`). Removing a name from `TARGET_KEYS` while jobs reference it makes those runs fail permanently with `target key "x" is not configured`, no retries.
 

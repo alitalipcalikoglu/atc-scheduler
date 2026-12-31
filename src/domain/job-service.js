@@ -1,4 +1,5 @@
 import { Cursor, Page } from '@atc-web/atc-service-core/pagination';
+import { HttpCaller } from '../net/http-caller.js';
 import { CronExpression } from './cron.js';
 import { SchedulerError } from './errors.js';
 import { ScheduleRule } from './schedule.js';
@@ -56,7 +57,7 @@ export class JobService {
    * @param {import('../store/state-store.js').StateStore} deps.state
    * @param {import('@atc-web/atc-service-core/http').NetGuard} deps.guard
    * @param {ScheduleRule} deps.schedule
-   * @param {{ targetKeys: Map<string, string>, defaultTimeoutMs: number, maxTimeoutMs: number, maxRetries: number, maxBackoffSec: number, maxBodyBytes: number, misfireThresholdMs: number, maxCatchUp: number, defaultDisableAfterFailures: number }} deps.options
+   * @param {{ targetKeys: Map<string, import('../types.js').TargetKey>, defaultTimeoutMs: number, maxTimeoutMs: number, maxRetries: number, maxBackoffSec: number, maxBodyBytes: number, misfireThresholdMs: number, maxCatchUp: number, defaultDisableAfterFailures: number }} deps.options
    * @param {() => number} [deps.now]
    * @param {() => number} [deps.random] Draw in [0, 1) for firing jitter; injected so tests stay deterministic.
    */
@@ -83,6 +84,7 @@ export class JobService {
     const enabled = input.enabled !== false;
     const jitterSec = JobService.#bounded('jitterSec', input.jitterSec, 0, 0, JobService.MAX_JITTER_SEC);
     const next = enabled ? this.#nextFiring(schedule, now, null, 0, jitterSec) : { at: null, base: null };
+    const target = this.#target(input.target);
     /** @type {JobRow} */
     const row = {
       name: input.name,
@@ -90,8 +92,8 @@ export class JobService {
       tags: JobService.#tags(input.tags),
       enabled: enabled ? 1 : 0,
       schedule: JSON.stringify(schedule),
-      target: JSON.stringify(this.#target(input.target)),
-      target_key: this.#targetKey(input.targetKey),
+      target: JSON.stringify(target),
+      target_key: this.#targetKey(input.targetKey, target.url),
       timeout_ms: this.#timeout(input.timeoutMs),
       retry: JSON.stringify(this.#retry(input.retry)),
       next_run_at: next.at,
@@ -139,7 +141,7 @@ export class JobService {
 
   /**
    * Partial update. Changing the schedule, the spacing or the jitter, or enabling, recomputes the
-   * next firing; a disabled job keeps no next firing. Enabling a job that disabled itself clears
+   * next firing, except one whose instant has already passed and that still waits to run; a disabled job keeps no next firing. Enabling a job that disabled itself clears
    * `disabledReason` and the failure count.
    * @param {string} name
    * @param {Partial<Omit<JobInput, 'name'>>} patch
@@ -150,21 +152,26 @@ export class JobService {
     /** @type {Schedule} */
     let schedule = JSON.parse(row.schedule);
     let firingChanged = false;
-    if (patch.schedule !== undefined) { schedule = this.schedule.normalize(patch.schedule, now); firingChanged = true; }
+    if (patch.schedule !== undefined) { schedule = this.schedule.normalize(patch.schedule, now); firingChanged = JSON.stringify(schedule) !== row.schedule; }
+    const scheduleChanged = firingChanged;
     const jitterSec = patch.jitterSec === undefined ? Number(row.jitter_sec) : JobService.#bounded('jitterSec', patch.jitterSec, 0, 0, JobService.MAX_JITTER_SEC);
     const minIntervalSec = patch.minIntervalSec === undefined ? Number(row.min_interval_sec) : JobService.#bounded('minIntervalSec', patch.minIntervalSec, 0, 0, JobService.MAX_MIN_INTERVAL_SEC);
     if (jitterSec !== Number(row.jitter_sec) || minIntervalSec !== Number(row.min_interval_sec)) firingChanged = true;
     const enabled = patch.enabled ?? row.enabled === 1;
     const enabling = enabled && row.enabled === 0;
-    const next = !enabled ? { at: null, base: null } : firingChanged || enabling ? this.#nextFiring(schedule, now, null, 0, jitterSec) : { at: row.next_run_at, base: row.next_base_at };
+    // A firing whose instant has passed but that waits for its jitter or the worker is still owed.
+    const owed = !scheduleChanged && row.next_base_at !== null && Number(row.next_base_at) <= now;
+    const target = patch.target === undefined ? /** @type {Target} */ (JSON.parse(row.target)) : this.#target(patch.target);
+    const targetKey = patch.target === undefined && patch.targetKey === undefined ? row.target_key : this.#targetKey(patch.targetKey === undefined ? row.target_key : patch.targetKey, target.url);
+    const next = !enabled ? { at: null, base: null } : enabling || (firingChanged && !owed) ? this.#nextFiring(schedule, now, null, 0, jitterSec) : { at: row.next_run_at, base: row.next_base_at };
     return this.jobs.update({
       ...row,
       description: patch.description ?? row.description,
       tags: patch.tags === undefined ? row.tags : JobService.#tags(patch.tags),
       enabled: enabled ? 1 : 0,
       schedule: JSON.stringify(schedule),
-      target: patch.target === undefined ? row.target : JSON.stringify(this.#target(patch.target)),
-      target_key: patch.targetKey === undefined ? row.target_key : this.#targetKey(patch.targetKey),
+      target: patch.target === undefined ? row.target : JSON.stringify(target),
+      target_key: targetKey,
       timeout_ms: patch.timeoutMs === undefined ? row.timeout_ms : this.#timeout(patch.timeoutMs),
       retry: patch.retry === undefined ? row.retry : JSON.stringify(this.#retry(patch.retry)),
       next_run_at: next.at,
@@ -276,7 +283,8 @@ export class JobService {
 
   /**
    * The next firing after `after`: the schedule's own instant, pushed past `lastBase + minIntervalSec`
-   * when the job wants spacing, plus a random delay of up to `jitterSec`. Both instants are returned;
+   * when the job wants spacing, plus a random delay of up to `jitterSec`, but never more than half the
+   * way to the occurrence after it: a delay past that one would swallow it. Both instants are returned;
    * the base is what the following occurrence is computed from.
    * @param {Schedule} schedule @param {number} after @param {number|null} lastBase @param {number} minIntervalSec @param {number} jitterSec
    * @returns {{ at: number|null, base: number|null }}
@@ -285,7 +293,10 @@ export class JobService {
     const floor = lastBase === null || minIntervalSec === 0 ? after : Math.max(after, lastBase + minIntervalSec * 1000 - 1);
     const base = ScheduleRule.next(schedule, floor);
     if (base === null) return { at: null, base: null };
-    return { at: base + Math.floor(this.random() * jitterSec * 1000), base };
+    if (jitterSec === 0) return { at: base, base };
+    const following = ScheduleRule.next(schedule, base + Math.max(0, minIntervalSec * 1000 - 1));
+    const room = following === null ? Infinity : (following - base) / 2;
+    return { at: base + Math.floor(this.random() * Math.min(jitterSec * 1000, room)), base };
   }
 
   /**
@@ -454,10 +465,12 @@ export class JobService {
     return { url: t.url, method, headers, ...(t.body === undefined ? {} : { body: t.body }) };
   }
 
-  /** @param {string|null|undefined} key */
-  #targetKey(key) {
+  /** @param {string|null|undefined} key @param {string} url where the job sends it */
+  #targetKey(key, url) {
     if (key === undefined || key === null || key === '') return null;
-    if (!this.options.targetKeys.has(key)) throw new SchedulerError('UNKNOWN_TARGET_KEY', `target key "${key}" is not configured (TARGET_KEYS)`);
+    const known = this.options.targetKeys.get(key);
+    if (!known) throw new SchedulerError('UNKNOWN_TARGET_KEY', `target key "${key}" is not configured (TARGET_KEYS)`);
+    if (!HttpCaller.allows(known, url)) throw new SchedulerError('TARGET_KEY_MISMATCH', `target key "${key}" may only be sent to ${known.origins.join(', ')} (TARGET_KEYS)`);
     return key;
   }
 

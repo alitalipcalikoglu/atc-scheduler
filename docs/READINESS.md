@@ -18,7 +18,7 @@ in 20 minutes" does not need to build its own timer, retry logic or SSRF guard.
 - Job targets (the URL each job calls, e.g. `atc-flags`, `atc-notify`, any HTTP endpoint named in a job's
   `target.url`): not a startup dependency at all — jobs are arbitrary and validated individually.
   `TARGET_KEYS` (bearer tokens a job can reference by name) is optional and defaults to empty; a
-  job referencing an unconfigured key is rejected at creation time (`UNKNOWN_TARGET_KEY`), not at
+  job referencing an unconfigured key is rejected at creation time (`UNKNOWN_TARGET_KEY`), one that sends a key to an origin it is not bound to too (`TARGET_KEY_MISMATCH`), not at
   call time.
 - `atc-webhook-out` (`WEBHOOK_OUT_URL` + `WEBHOOK_OUT_API_KEY`, a publish-role key): optional,
   both-or-neither. `ops.scheduler.job_failed` events are published best effort from a bounded in-memory queue (500

@@ -14,7 +14,7 @@ Five fields: `minute hour day-of-month month day-of-week`.
 
 Each field takes `*`, a value, a range `a-b`, a list `a,b,c`, and steps `*/n` or `a-b/n` (`5/20` means 5, 25, 45). Aliases: `@hourly`, `@daily` (`@midnight`), `@weekly`, `@monthly`, `@yearly` (`@annually`). Case does not matter.
 
-When both day-of-month and day-of-week are restricted, either one matching fires the job (`0 12 13 * fri` = the 13th and every Friday), as in Vixie cron.
+When both day-of-month and day-of-week are restricted, either one matching fires the job (`0 12 13 * fri` = the 13th and every Friday), as in Vixie cron. A field that starts with `*` does not count as restricted, with a step or without: `0 12 */2 * mon` fires on odd days that are Mondays.
 
 | Expression | Meaning |
 |---|---|

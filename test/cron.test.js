@@ -29,6 +29,8 @@ test('cron: next firing in UTC, month and day rollover', () => {
   assert.equal(iso(new CronExpression('* * * * *').next(at('2026-09-17T12:00:30.500Z'), 'UTC')), '2026-09-17T12:01:00.000Z');
   assert.equal(iso(new CronExpression('0 9 * * 1-5').next(at('2026-09-18T10:00:00Z'), 'UTC')), '2026-09-21T09:00:00.000Z', 'Friday after 9 → Monday');
   assert.equal(iso(new CronExpression('0 12 13 * fri').next(at('2026-09-17T00:00:00Z'), 'UTC')), '2026-09-18T12:00:00.000Z', 'dom OR dow when both restricted');
+  assert.equal(iso(new CronExpression('0 12 */2 * mon').next(at('2026-09-17T00:00:00Z'), 'UTC')), '2026-09-21T12:00:00.000Z', 'a field starting with * is no restriction of its own: odd days that are Mondays');
+  assert.equal(iso(new CronExpression('0 12 13 * */3').next(at('2026-09-17T00:00:00Z'), 'UTC')), '2026-12-13T12:00:00.000Z', 'the 13th on a Sunday, Wednesday or Saturday');
   assert.equal(iso(new CronExpression('0 12 13 * fri').next(at('2026-11-07T00:00:00Z'), 'UTC')), '2026-11-13T12:00:00.000Z');
   assert.deepEqual(new CronExpression('0 0 1 1 *').upcoming(at('2026-01-01T00:00:00Z'), 'UTC', 3).map(iso), ['2027-01-01T00:00:00.000Z', '2028-01-01T00:00:00.000Z', '2029-01-01T00:00:00.000Z']);
 });

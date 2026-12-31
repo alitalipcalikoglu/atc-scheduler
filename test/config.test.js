@@ -6,7 +6,7 @@ import { FLAGS_TOKEN, testEnv } from './helpers.js';
 test('Config: defaults, key roles, target keys', () => {
   const c = Config.fromEnv(testEnv());
   assert.deepEqual(c.apiKeys.map((k) => [k.id, k.role]), [['console', 'admin'], ['dashboard', 'read'], ['deployer', 'write'], ['ops', 'readwrite']]);
-  assert.deepEqual([...c.targetKeys], [['flags', FLAGS_TOKEN]]);
+  assert.deepEqual([...c.targetKeys], [['flags', { secret: FLAGS_TOKEN, origins: ['https://api.example'] }]]);
   assert.equal(c.defaultTimezone, 'UTC');
   assert.equal(c.workerConcurrency, 8);
   assert.equal(c.defaultTimeoutMs, 30_000);
@@ -23,7 +23,10 @@ test('Config: rejects bad input', () => {
   bad({ SCHEDULER_API_KEYS: `a:${'a'.repeat(40)}:owner` }, /must be one of/);
   bad({ SIGNING_SECRET: 'short' }, /SIGNING_SECRET must be at least 32/);
   bad({ TARGET_KEYS: 'flags' }, /at least 16/);
-  bad({ TARGET_KEYS: `flags:${'x'.repeat(20)},flags:${'y'.repeat(20)}` }, /listed twice/);
+  bad({ TARGET_KEYS: `flags:${'x'.repeat(20)}` }, /must end with where the key may be sent/);
+  for (const o of ['https://a.example/v1', 'https://u:p@a.example', 'https://a.example+ftp://b.example', 'https://']) bad({ TARGET_KEYS: `flags:${'x'.repeat(20)}@${o}` }, /must be an origin/);
+  assert.deepEqual(Config.fromEnv(testEnv({ TARGET_KEYS: `a:${'x'.repeat(16)}@y@https://A.example:443+http://10.0.0.7:3007/` })).targetKeys.get('a'), { secret: `${'x'.repeat(16)}@y`, origins: ['https://a.example', 'http://10.0.0.7:3007'] });
+  bad({ TARGET_KEYS: `flags:${'x'.repeat(20)}@https://a.example,flags:${'y'.repeat(20)}@https://a.example` }, /listed twice/);
   bad({ TARGET_ALLOW_PRIVATE: 'true', TARGET_ALLOWED_HOSTS: '' }, /TARGET_ALLOWED_HOSTS is required/);
   bad({ DEFAULT_TIMEZONE: 'Mars/Olympus' }, /not a known IANA timezone/);
   bad({ DEFAULT_TIMEOUT_MS: '90000', MAX_TIMEOUT_MS: '60000' }, /DEFAULT_TIMEOUT_MS must be <= MAX_TIMEOUT_MS/);

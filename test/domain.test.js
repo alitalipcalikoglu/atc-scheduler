@@ -39,6 +39,13 @@ test('JobService: create computes the next firing; validation', () => {
   fails({ ...ok, target: { url: 'https://api.example/x', method: 'GET', body: {} } }, 'INVALID_TARGET', /cannot carry a body/);
   fails({ ...ok, target: { url: 'https://api.example/x', body: 'x'.repeat(20_000) } }, 'BODY_TOO_LARGE', /limit/);
   fails({ ...ok, targetKey: 'notify' }, 'UNKNOWN_TARGET_KEY', /TARGET_KEYS/);
+  for (const url of ['https://evil.api.example/x', 'http://api.example/x', 'https://api.example:8443/x']) fails({ ...ok, target: { url }, targetKey: 'flags' }, 'TARGET_KEY_MISMATCH', /only be sent to https:\/\/api\.example/);
+  service.create({ ...ok, name: 'bound', target: { url: 'https://api.example/x' }, targetKey: 'flags' }, 'console', 0);
+  const mismatch = (/** @type {any} */ e) => e.code === 'TARGET_KEY_MISMATCH';
+  assert.throws(() => service.update('bound', { target: { url: 'https://evil.api.example/x' } }), mismatch, 'a new address does not take the key along');
+  service.create({ ...ok, name: 'free', target: { url: 'https://evil.api.example/x' } }, 'console', 0);
+  assert.throws(() => service.update('free', { targetKey: 'flags' }), mismatch);
+  assert.equal(service.update('bound', { target: { url: 'https://evil.api.example/x' }, targetKey: null }).target_key, null);
   fails({ ...ok, timeoutMs: 500 }, 'INVALID_TARGET', /timeoutMs/);
   fails({ ...ok, retry: { max: 50 } }, 'INVALID_TARGET', /retry.max/);
   fails({ ...ok, retry: { backoffSec: 0 } }, 'INVALID_TARGET', /backoffSec/);

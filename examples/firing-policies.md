@@ -50,7 +50,7 @@ The schedule says when; `minIntervalSec` says how close two scheduled firings ma
 
 ## jitterSec: spreading firings out
 
-Twenty jobs on `0 * * * *` hit their targets in the same second. `jitterSec: 120` adds a random 0 to 120 s to each firing. `nextRunAt` shows the delayed instant, the run's `scheduledFor` too; the schedule advances from the undelayed instant, so firings never drift later and later. At most 300 s.
+Twenty jobs on `0 * * * *` hit their targets in the same second. `jitterSec: 120` adds a random 0 to 120 s to each firing. `nextRunAt` shows the delayed instant, the run's `scheduledFor` too; the schedule advances from the undelayed instant, so firings never drift later and later. At most 300 s, and never more than half the way to the next occurrence, so a delay never swallows a firing: `* * * * *` spreads over 0 to 30 s whatever `jitterSec` says. Changing the jitter or the spacing while a firing waits for its delay leaves that firing as it is.
 
 ## disableAfterFailures: giving up on a broken job
 

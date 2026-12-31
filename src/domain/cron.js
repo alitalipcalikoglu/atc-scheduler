@@ -2,7 +2,8 @@
  * Five-field cron expressions (`minute hour day-of-month month day-of-week`) evaluated in an IANA
  * timezone. Supports `*`, lists, ranges, steps, month and weekday names, and the `@hourly`,
  * `@daily`, `@weekly`, `@monthly`, `@yearly` aliases. Day-of-month and day-of-week combine with OR
- * when both are restricted, as in Vixie cron. Wall-clock times that do not exist (DST gap) are
+ * when both are restricted, as in Vixie cron: a field that starts with `*`,
+ * with a step or without, is not, and then both have to match. Wall-clock times that do not exist (DST gap) are
  * skipped; times that occur twice (DST overlap) fire once.
  */
 export class CronExpression {
@@ -94,9 +95,7 @@ export class CronExpression {
   #dayMatches(dom, dow) {
     const domOk = this.daysOfMonth.values.has(dom);
     const dowOk = this.daysOfWeek.values.has(dow);
-    if (this.daysOfMonth.any && this.daysOfWeek.any) return true;
-    if (this.daysOfMonth.any) return dowOk;
-    if (this.daysOfWeek.any) return domOk;
+    if (this.daysOfMonth.any || this.daysOfWeek.any) return domOk && dowOk;
     return domOk || dowOk;
   }
 
@@ -110,7 +109,6 @@ export class CronExpression {
   static #field(text, min, max, names) {
     /** @type {Set<number>} */
     const values = new Set();
-    let any = false;
     for (const part of text.split(',')) {
       const m = /^(\*|[a-z0-9]+(?:-[a-z0-9]+)?)(?:\/(\d+))?$/.exec(part);
       if (!m) throw new CronError(`invalid field "${text}"`);
@@ -119,9 +117,7 @@ export class CronExpression {
       if (step < 1) throw new CronError(`invalid step in "${text}"`);
       let lo = min;
       let hi = max;
-      if (range === '*') {
-        if (step === 1) any = true;
-      } else {
+      if (range !== '*') {
         const [a, b] = range.split('-');
         lo = CronExpression.#value(a, min, max, names, text);
         hi = b === undefined ? (stepText === undefined ? lo : max) : CronExpression.#value(b, min, max, names, text);
@@ -129,7 +125,7 @@ export class CronExpression {
       }
       for (let v = lo; v <= hi; v += step) values.add(v);
     }
-    return { values, any };
+    return { values, any: text.startsWith('*') };
   }
 
   /**

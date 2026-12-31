@@ -30,7 +30,7 @@ export function testEnv(overrides = {}) {
     ALLOW_INSECURE_URLS: 'true',
     SCHEDULER_API_KEYS: `console:${RW_KEY}:admin,dashboard:${READ_KEY}:read,deployer:${WRITE_KEY}:write,ops:${OPS_KEY}`,
     SIGNING_SECRET: SIGNING,
-    TARGET_KEYS: `flags:${FLAGS_TOKEN}`,
+    TARGET_KEYS: `flags:${FLAGS_TOKEN}@https://api.example`,
     TARGET_ALLOW_HTTP: 'true',
     TARGET_ALLOW_PRIVATE: 'true',
     TARGET_ALLOWED_HOSTS: '127.0.0.1,api.example',

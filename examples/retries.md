@@ -18,7 +18,7 @@ With the policy above and a target that keeps failing:
 | 3 | +120 s later |
 | 4 | +240 s later, then `failed` |
 
-Between attempts the run is `retrying` and shows `nextAttemptAt`. Backoff is deterministic (no jitter); stagger schedules instead if many jobs hit one target.
+Between attempts the run is `retrying` and shows `nextAttemptAt`. Each delay is spread by ±20 % (the +60 s above is 48 to 72 s), so jobs that failed together do not come back together; `MAX_BACKOFF_SEC` caps it.
 
 ## What is retried
 

@@ -137,6 +137,25 @@ test('jitter: a random delay up to jitterSec is added to each scheduled firing; 
   assert.equal(iso(plain.next_run_at), '2026-09-17T12:00:00.000Z', 'changing the jitter recomputes the firing');
 });
 
+test('jitter: a delay longer than the interval drops no occurrence', () => {
+  const { service, jobs, clock } = testService();
+  service.random = () => 0.999;
+  service.create({ name: 'dense', schedule: { cron: '* * * * *' }, target, jitterSec: 300, overlap: 'queue' }, 'console', T0);
+  let runs = 0;
+  for (let s = 0; s < 600; s++) runs += service.fireDue(clock.advance(1_000)).length;
+  assert.equal(runs, 9, 'one for each minute from 10:01 to 10:09; the one of 10:10 is still delayed');
+  assert.equal(iso(jobs.get('dense')?.next_base_at ?? null), '2026-09-17T10:10:00.000Z');
+});
+
+test('update: a firing that waits for its jitter survives a change of jitter, spacing or an unchanged schedule', () => {
+  const { service, clock } = testService();
+  service.random = () => 0.5;
+  service.create({ name: 'owed', schedule: { cron: '0 * * * *' }, target, jitterSec: 120 }, 'console', T0);
+  clock.advance(60 * 60_000 + 10_000);
+  for (const patch of [{ jitterSec: 30 }, { minIntervalSec: 60 }, { schedule: { cron: '0 * * * *' } }]) assert.equal(iso(service.update('owed', patch, clock.now()).next_run_at), '2026-09-17T11:01:00.000Z');
+  assert.equal(iso(service.update('owed', { schedule: { cron: '30 * * * *' } }, clock.now()).next_base_at), '2026-09-17T11:30:00.000Z', 'a new schedule starts over');
+});
+
 test('auto-disable: after disableAfterFailures failed runs in a row the job disables itself; enabling it again clears the state', async (t) => {
   const srv = await targetServer(() => ({ status: 500 }));
   t.after(srv.close);

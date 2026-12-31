@@ -13,7 +13,7 @@ FLAGS_API_KEYS=console:…,scheduler:1c7e…:write:prod
 In the scheduler:
 
 ```env
-TARGET_KEYS=flags:1c7e…
+TARGET_KEYS=flags:1c7e…@https://flags.internal
 TARGET_ALLOW_PRIVATE=true
 TARGET_ALLOW_HTTP=true
 TARGET_ALLOWED_HOSTS=flags.internal

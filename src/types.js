@@ -1,4 +1,9 @@
 /**
+ * A bearer token for job targets and the origins (`https://host[:port]`) it may be sent to.
+ * @typedef {{ secret: string, origins: string[] }} TargetKey
+ */
+
+/**
  * Shared JSDoc typedefs for the scheduler service. No runtime exports.
  */
 
@@ -27,7 +32,7 @@
  * @property {string} [dbBackupDir]
  * @property {ApiKey[]} apiKeys
  * @property {string} signingSecret
- * @property {Map<string, string>} targetKeys     Named bearer tokens jobs may reference; never stored or returned.
+ * @property {Map<string, TargetKey>} targetKeys  Named bearer tokens jobs may reference; never stored or returned.
  * @property {boolean} targetAllowHttp
  * @property {boolean} targetAllowPrivate
  * @property {string[]} targetAllowedHosts
